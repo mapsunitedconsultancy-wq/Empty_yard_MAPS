@@ -14,18 +14,17 @@ coverage/
 !.env.local.example
 
 # Private backend schema, docs, AI references, internal agent files & tests
-# (Kept strictly on local disk — NOT pushed to GitHub or deployed to Vercel)
-supabase/
-docs/
-reference/
-.agents/
-AGENTS.md
-CLAUDE.md
-e2e/
-playwright.config.ts
-playwright-report/
-test-results/
-e2e/screenshots/
+# Leading "/" anchors strictly to the repo root so apps/web/lib/supabase/ IS included.
+/supabase/
+/docs/
+/reference/
+/.agents/
+/AGENTS.md
+/CLAUDE.md
+/e2e/
+/playwright.config.ts
+/playwright-report/
+/test-results/
 
 # Logs & OS files
 *.log

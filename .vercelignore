@@ -1,14 +1,15 @@
 # Exclude all non-deployment, private, backend-schema, docs, reference & test files
-supabase
-docs
-reference
-.agents
-AGENTS.md
-CLAUDE.md
-e2e
-playwright.config.ts
-playwright-report
-test-results
+# Leading "/" anchors strictly to the repo root so apps/web/lib/supabase/ IS included.
+/supabase
+/docs
+/reference
+/.agents
+/AGENTS.md
+/CLAUDE.md
+/e2e
+/playwright.config.ts
+/playwright-report
+/test-results
 node_modules
 .next
 .env
