@@ -3,12 +3,14 @@
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
 import { Lock, Mail, ShieldCheck } from 'lucide-react';
 import { normalizeLoginIdToEmail } from '@/lib/domain/auth';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 export default function LoginPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const configured = isSupabaseConfigured();
 
   const [email, setEmail] = useState('');
@@ -69,6 +71,7 @@ export default function LoginPage() {
         }
       }
 
+      await queryClient.refetchQueries({ queryKey: ['session-memberships'] });
       router.push(dest);
       router.refresh();
     } finally {
@@ -116,6 +119,7 @@ export default function LoginPage() {
         }
       }
 
+      await queryClient.refetchQueries({ queryKey: ['session-memberships'] });
       router.push(dest);
       router.refresh();
     } finally {

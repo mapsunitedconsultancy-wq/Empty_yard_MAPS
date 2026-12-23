@@ -101,6 +101,28 @@ function SessionSyncInner({
 
   const activeDepotId = activeMembership?.depot_id ?? null;
 
+  // Keep session cache in sync with Supabase auth transitions so layouts never
+  // redirect on a stale `{ user: null }` cache right after sign-in.
+  useEffect(() => {
+    if (!configured) return;
+    const supabase = getSupabaseBrowserClient();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (
+        event === 'SIGNED_IN' ||
+        event === 'SIGNED_OUT' ||
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED'
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ['session-memberships'] });
+      }
+    });
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [configured, queryClient]);
+
   // Wire single shared sync transport once Supabase env is configured.
   useEffect(() => {
     void requestPersistentStorage();
@@ -197,7 +219,7 @@ function SessionSyncInner({
   const value = useMemo<DepotSessionContextValue>(
     () => ({
       configured,
-      loading: sessionQuery.isLoading,
+      loading: sessionQuery.isLoading || (sessionQuery.isFetching && !sessionQuery.data?.user),
       userEmail: sessionQuery.data?.user?.email ?? null,
       memberships,
       activeMembership,
@@ -212,7 +234,17 @@ function SessionSyncInner({
         queryClient.clear();
       },
     }),
-    [configured, sessionQuery.isLoading, sessionQuery.data?.user?.email, memberships, activeMembership, activeDepotId, syncStatus, queryClient]
+    [
+      configured,
+      sessionQuery.isLoading,
+      sessionQuery.isFetching,
+      sessionQuery.data?.user,
+      memberships,
+      activeMembership,
+      activeDepotId,
+      syncStatus,
+      queryClient,
+    ]
   );
 
   return (
