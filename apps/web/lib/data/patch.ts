@@ -1,0 +1,67 @@
+'use client';
+
+import type { QueryClient } from '@tanstack/react-query';
+import type { DepotEvent } from '../sync/types';
+
+let dashboardTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleDashboardRefresh(queryClient: QueryClient, depotId: string): void {
+  if (dashboardTimer) clearTimeout(dashboardTimer);
+  dashboardTimer = setTimeout(() => {
+    dashboardTimer = null;
+    void queryClient.invalidateQueries({ queryKey: ['dashboard', depotId] });
+    void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });
+    void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
+  }, 2_000);
+}
+
+/**
+ * Event-driven TanStack Query cache patcher.
+ * Sets exact known fields rather than incrementing counters locally, and debounces
+ * summary refreshes by 2s so bursts do not flood Postgres.
+ */
+export function patchQueryCacheFromEvent(
+  queryClient: QueryClient,
+  depotId: string,
+  event: DepotEvent
+): void {
+  if (event.visit_id && typeof event.data?.status === 'string') {
+    const nextStatus = event.data.status;
+    queryClient.setQueriesData<Array<Record<string, unknown>>>(
+      { queryKey: ['visits', depotId] },
+      (rows) => {
+        if (!Array.isArray(rows)) return rows;
+        return rows.map((row) =>
+          row.id === event.visit_id ? { ...row, status: nextStatus } : row
+        );
+      }
+    );
+  }
+
+  switch (event.type) {
+    case 'slot.placed':
+    case 'container.moved':
+    case 'slot.blocked':
+    case 'slot.reserved':
+    case 'slot.released':
+    case 'layout.activated':
+      void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
+      break;
+    case 'photo.attached':
+    case 'visit.photos_changed':
+      void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
+      if (event.visit_id) {
+        void queryClient.invalidateQueries({ queryKey: ['visit-photos', event.visit_id] });
+      }
+      break;
+    case 'master.changed':
+    case 'tariff.changed':
+    case 'contract.changed':
+      void queryClient.invalidateQueries({ queryKey: ['masters-version', depotId] });
+      break;
+    default:
+      break;
+  }
+
+  scheduleDashboardRefresh(queryClient, depotId);
+}

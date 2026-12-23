@@ -1,0 +1,2246 @@
+'use client';
+
+// Single data access layer for MAPS Empty Yard Pro screens (TanStack Query).
+// Screens NEVER call supabase directly — they read via these hooks and write via syncSend().
+
+import { useQuery } from '@tanstack/react-query';
+import { getSupabaseBrowserClient, isSupabaseConfigured } from '../supabase/client';
+import { istDateKey } from '../domain/dates';
+import type {
+  DailyStockRow,
+  GateQueueRow,
+  LocatorSearchRow,
+  PendingPhotoRow,
+  SlotStackRow,
+  YardAreaRow,
+  YardBlockRow,
+  YardFeatureRow,
+  YardLayoutRow,
+} from './types';
+
+export interface MembershipRow {
+  id: string;
+  company_id: string;
+  depot_id: string;
+  role: string;
+  party_id: string | null;
+  active: boolean;
+  depot: {
+    id: string;
+    code: string;
+    name: string;
+    state_code: string;
+    settings: Record<string, unknown>;
+  } | null;
+  company: {
+    id: string;
+    legal_name: string;
+    is_demo: boolean;
+  } | null;
+}
+
+export function useSessionMemberships() {
+  return useQuery({
+    queryKey: ['session-memberships'],
+    enabled: isSupabaseConfigured(),
+    staleTime: 60_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data: userRes, error: userErr } = await supabase.auth.getUser();
+      if (userErr || !userRes.user) {
+        return { user: null, memberships: [] as MembershipRow[] };
+      }
+
+      const { data, error } = await supabase
+        .from('memberships')
+        .select(
+          'id, company_id, depot_id, role, party_id, active, depot:depots(id, code, name, state_code, settings), company:companies(id, legal_name, is_demo)'
+        )
+        .eq('user_id', userRes.user.id)
+        .eq('active', true);
+
+      if (error) throw error;
+      return {
+        user: userRes.user,
+        memberships: (data ?? []) as unknown as MembershipRow[],
+      };
+    },
+  });
+}
+
+export function useActiveYardLayout(depotId: string | null) {
+  return useQuery({
+    queryKey: ['yard-layout', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('yard_layouts')
+        .select('id, name, version, status, plot_w_m, plot_l_m, default_max_tiers, source_json, activated_at')
+        .eq('depot_id', depotId!)
+        .eq('status', 'active')
+        .maybeSingle();
+      if (error) throw error;
+      return (data as YardLayoutRow | null) ?? null;
+    },
+  });
+}
+
+export function useSlotStack(depotId: string | null) {
+  return useQuery({
+    queryKey: ['slot-stack', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('slot_stack')
+        .select('*')
+        .eq('depot_id', depotId!);
+      if (error) throw error;
+      return (data ?? []) as SlotStackRow[];
+    },
+  });
+}
+
+/** Complete data-driven yard map bundle: active layout + blocks + features + areas + live stacks. */
+export function useYardMapData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['yard-map-bundle', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data: layout, error: layoutErr } = await supabase
+        .from('yard_layouts')
+        .select('id, name, version, status, plot_w_m, plot_l_m, default_max_tiers, source_json, activated_at')
+        .eq('depot_id', depotId!)
+        .eq('status', 'active')
+        .maybeSingle();
+      if (layoutErr) throw layoutErr;
+
+      if (!layout) {
+        return {
+          layout: null as YardLayoutRow | null,
+          blocks: [] as YardBlockRow[],
+          features: [] as YardFeatureRow[],
+          areas: [] as YardAreaRow[],
+          slots: [] as SlotStackRow[],
+        };
+      }
+
+      const [blocksRes, featuresRes, areasRes, slotsRes] = await Promise.all([
+        supabase
+          .from('blocks')
+          .select('id, layout_id, code, name, size_ft, size_type_group, purpose, lie, aisle_side, served_from, both_ends, bays_count, rows_count, max_tiers, x0, y0, x1, y1, use_note')
+          .eq('layout_id', layout.id)
+          .order('code'),
+        supabase
+          .from('yard_features')
+          .select('id, layout_id, kind, name, geom, props')
+          .eq('layout_id', layout.id),
+        supabase
+          .from('areas')
+          .select('id, layout_id, code, name, kind, size_ft, x0, y0, x1, y1, active')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('code'),
+        supabase
+          .from('slot_stack')
+          .select('*')
+          .eq('depot_id', depotId!)
+          .order('code'),
+      ]);
+
+      if (blocksRes.error) throw blocksRes.error;
+      if (featuresRes.error) throw featuresRes.error;
+      if (areasRes.error) throw areasRes.error;
+      if (slotsRes.error) throw slotsRes.error;
+
+      return {
+        layout: layout as YardLayoutRow,
+        blocks: (blocksRes.data ?? []) as YardBlockRow[],
+        features: (featuresRes.data ?? []) as YardFeatureRow[],
+        areas: (areasRes.data ?? []) as YardAreaRow[],
+        slots: (slotsRes.data ?? []) as SlotStackRow[],
+      };
+    },
+  });
+}
+
+export function useGateQueue(depotId: string | null) {
+  return useQuery({
+    queryKey: ['gate-queue', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('v_gate_queue')
+        .select('*')
+        .eq('depot_id', depotId!);
+      if (error) throw error;
+      return (data ?? []) as GateQueueRow[];
+    },
+  });
+}
+
+export function usePendingPhotos(depotId: string | null) {
+  return useQuery({
+    queryKey: ['pending-photos', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('v_pending_photos')
+        .select('*')
+        .eq('depot_id', depotId!);
+      if (error) throw error;
+      return (data ?? []) as PendingPhotoRow[];
+    },
+  });
+}
+
+export function useDailyStock(depotId: string | null) {
+  return useQuery({
+    queryKey: ['daily-stock', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('v_report_daily_stock')
+        .select('*')
+        .eq('depot_id', depotId!)
+        .order('in_at', { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as DailyStockRow[];
+    },
+  });
+}
+
+export function useLocatorSearch(depotId: string | null, rawQuery: string) {
+  const q = rawQuery.trim();
+  return useQuery({
+    queryKey: ['locator-search', depotId, q],
+    enabled: Boolean(depotId) && q.length >= 2 && isSupabaseConfigured(),
+    staleTime: 5_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const safe = q.replace(/[%_,]/g, '');
+      const { data, error } = await supabase
+        .from('v_locator_search')
+        .select('*')
+        .eq('depot_id', depotId!)
+        .or(`primary_key.ilike.%${safe}%,secondary_label.ilike.%${safe}%`)
+        .limit(20);
+      if (error) throw error;
+      return (data ?? []) as LocatorSearchRow[];
+    },
+  });
+}
+
+export function useDepotSummary(depotId: string | null) {
+  return useQuery({
+    queryKey: ['dashboard', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [visitsRes, gateQueueRes, pendingRes, roRes, lastSeqRes] = await Promise.all([
+        supabase
+          .from('container_visits')
+          .select('id', { count: 'exact', head: true })
+          .eq('depot_id', depotId!)
+          .is('out_at', null),
+        supabase
+          .from('v_gate_queue')
+          .select('*', { count: 'exact', head: true })
+          .eq('depot_id', depotId!),
+        supabase
+          .from('v_pending_photos')
+          .select('*', { count: 'exact', head: true })
+          .eq('depot_id', depotId!),
+        supabase
+          .from('release_orders')
+          .select('id', { count: 'exact', head: true })
+          .eq('depot_id', depotId!)
+          .in('status', ['open', 'partial']),
+        supabase
+          .from('depot_event_counters')
+          .select('last_seq')
+          .eq('depot_id', depotId!)
+          .maybeSingle(),
+      ]);
+
+      return {
+        openVisits: visitsRes.count ?? 0,
+        gateQueue: gateQueueRes.count ?? 0,
+        pendingPhotos: pendingRes.count ?? 0,
+        openReleaseOrders: roRes.count ?? 0,
+        lastEventSeq: (lastSeqRes.data?.last_seq as number | undefined) ?? 0,
+      };
+    },
+  });
+}
+
+export function useDashboardData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['dashboard-details', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const todayKey = istDateKey(new Date());
+      const monthPrefix = todayKey.slice(0, 7);
+
+      const [
+        stockRes,
+        gateTodayRes,
+        pendingPhotosRes,
+        roRes,
+        estRes,
+        ptiRes,
+        loloRes,
+        eventsRes,
+        eqRes,
+        invRes,
+        gateQueueRes,
+        slotCapRes,
+      ] = await Promise.all([
+        supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!),
+        supabase
+          .from('v_report_daily_gate')
+          .select('direction, tx_date_ist, occurred_at')
+          .eq('depot_id', depotId!)
+          .eq('tx_date_ist', todayKey),
+        supabase.from('v_pending_photos').select('*').eq('depot_id', depotId!),
+        supabase
+          .from('release_orders')
+          .select('id, number, booking_no, valid_till, status, lines:release_order_lines(qty, issued, size_type)')
+          .eq('depot_id', depotId!)
+          .in('status', ['open', 'partial'])
+          .order('valid_till', { ascending: true })
+          .limit(8),
+        supabase
+          .from('estimates')
+          .select('id, number, status, total_paise, sent_at, visit_id')
+          .eq('depot_id', depotId!)
+          .eq('status', 'sent')
+          .limit(10),
+        supabase
+          .from('pti_checks')
+          .select('id, visit_id, result, alarms, checked_at')
+          .eq('depot_id', depotId!)
+          .eq('result', 'fail')
+          .order('checked_at', { ascending: false })
+          .limit(5),
+        supabase
+          .from('v_report_lolo_register')
+          .select('rate_paise, charge_date_ist')
+          .eq('depot_id', depotId!)
+          .eq('charge_date_ist', todayKey),
+        supabase
+          .from('events')
+          .select('seq, type, visit_id, container_no, data, occurred_at')
+          .eq('depot_id', depotId!)
+          .order('seq', { ascending: false })
+          .limit(12),
+        supabase
+          .from('equipment')
+          .select('id, code, kind, active')
+          .eq('depot_id', depotId!)
+          .order('code')
+          .limit(10),
+        supabase
+          .from('invoices')
+          .select('total_paise, finalised_at, kind, status')
+          .eq('depot_id', depotId!)
+          .in('status', ['final', 'credited'])
+          .gte('finalised_at', `${monthPrefix}-01T00:00:00+05:30`),
+        supabase.from('v_gate_queue').select('*').eq('depot_id', depotId!),
+        supabase.from('slot_stack').select('max_tiers').eq('depot_id', depotId!),
+      ]);
+
+      const stock = (stockRes.data ?? []) as DailyStockRow[];
+      const gateToday = (gateTodayRes.data ?? []) as Array<{
+        direction: string;
+        tx_date_ist: string;
+        occurred_at: string;
+      }>;
+      const pendingPhotos = (pendingPhotosRes.data ?? []) as PendingPhotoRow[];
+      const slotCapacity = (slotCapRes.data ?? []).reduce(
+        (sum, s) => sum + (Number((s as { max_tiers?: number }).max_tiers) || 0),
+        0
+      );
+      const loloRows = (loloRes.data ?? []) as Array<{ rate_paise: number }>;
+      const invoices = (invRes.data ?? []) as Array<{ total_paise: number; kind: string }>;
+      const monthRevenuePaise = invoices.reduce((sum, inv) => {
+        const val = BigInt(inv.total_paise ?? 0);
+        return inv.kind === 'credit_note' ? sum - val : sum + val;
+      }, 0n);
+
+      return {
+        stock,
+        gateToday,
+        gateQueue: (gateQueueRes.data ?? []) as GateQueueRow[],
+        pendingPhotos,
+        slotCapacity,
+        releaseOrders: (roRes.data ?? []) as Array<{
+          id: string;
+          number: string;
+          booking_no: string;
+          valid_till: string;
+          status: string;
+          lines: Array<{ qty: number; issued: number; size_type: string }>;
+        }>,
+        estimatesAwaiting: (estRes.data ?? []) as Array<{
+          id: string;
+          number: string;
+          status: string;
+          total_paise: number;
+          sent_at: string | null;
+          visit_id: string;
+        }>,
+        failedPti: (ptiRes.data ?? []) as Array<{
+          id: string;
+          visit_id: string;
+          result: string;
+          alarms: string;
+          checked_at: string;
+        }>,
+        todayLoloCount: loloRows.length,
+        todayLoloPaise: loloRows.reduce((sum, r) => sum + BigInt(r.rate_paise ?? 0), 0n),
+        monthRevenuePaise,
+        events: (eventsRes.data ?? []) as Array<{
+          seq: number;
+          type: string;
+          visit_id: string | null;
+          container_no: string | null;
+          data: Record<string, unknown>;
+          occurred_at: string;
+        }>,
+        equipment: (eqRes.data ?? []) as Array<{
+          id: string;
+          code: string;
+          kind: string;
+          active: boolean;
+        }>,
+      };
+    },
+  });
+}
+
+export function useContainerDetail(depotId: string | null, rawContainerNo: string) {
+  const containerNo = rawContainerNo.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return useQuery({
+    queryKey: ['container-detail', depotId, containerNo],
+    enabled: Boolean(depotId) && containerNo.length >= 4 && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data: container, error: cErr } = await supabase
+        .from('containers')
+        .select('id, number, iso_code, tare_kg, max_gross_kg, csc_year, first_seen_at, visit_count, owner_party_id, owner:parties!containers_owner_party_id_fkey(id, name, short_name)')
+        .eq('depot_id', depotId!)
+        .eq('number', containerNo)
+        .maybeSingle();
+      if (cErr) throw cErr;
+      if (!container) return null;
+
+      const [visitsRes, flagsRes] = await Promise.all([
+        supabase
+          .from('container_visits')
+          .select('id, status, previous_status, grade, cleanliness, in_at, out_at, in_type, in_truck, in_driver, hold_reason, photo_status, photos_due_at, version')
+          .eq('container_id', container.id)
+          .order('in_at', { ascending: false }),
+        supabase
+          .from('container_flags')
+          .select('id, kind, note, raised_at, cleared_at')
+          .eq('container_id', container.id)
+          .order('raised_at', { ascending: false }),
+      ]);
+
+      const visits = visitsRes.data ?? [];
+      const currentVisit = visits[0] ?? null;
+
+      if (!currentVisit) {
+        return {
+          container,
+          visits,
+          currentVisit: null,
+          flags: flagsRes.data ?? [],
+          placement: null,
+          gateTxs: [],
+          surveys: [],
+          photos: [],
+          washJobs: [],
+          estimates: [],
+          ptiChecks: [],
+          charges: [],
+        };
+      }
+
+      const [plRes, gateRes, svRes, phRes, washRes, estRes, ptiRes, chRes] = await Promise.all([
+        supabase
+          .from('placements')
+          .select('id, tier, placed_at, removed_at, verified, slot:slots(code)')
+          .eq('visit_id', currentVisit.id)
+          .order('placed_at', { ascending: false }),
+        supabase
+          .from('gate_transactions')
+          .select('id, direction, gate, lane, truck_no, driver_name, gate_pass_no, eir_no, occurred_at, completed_at')
+          .eq('visit_id', currentVisit.id)
+          .order('occurred_at', { ascending: false }),
+        supabase
+          .from('surveys')
+          .select('id, kind, mode, grade, condition, cleanliness, remarks, send_to, number, occurred_at, is_late_flagged')
+          .eq('visit_id', currentVisit.id)
+          .order('occurred_at', { ascending: false }),
+        supabase
+          .from('photos')
+          .select('id, slot_code, stage, storage_path, taken_at, source, is_current, verified_at, bytes')
+          .eq('visit_id', currentVisit.id)
+          .eq('is_current', true)
+          .order('taken_at', { ascending: true }),
+        supabase
+          .from('wash_jobs')
+          .select('id, wash_type_code, status, before_grade, after_grade, certificate_no, started_at, done_at')
+          .eq('visit_id', currentVisit.id)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('estimates')
+          .select('id, number, status, total_paise, approved_paise, sent_at, decided_at')
+          .eq('visit_id', currentVisit.id)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('pti_checks')
+          .select('id, result, set_point_c, supply_air_c, return_air_c, alarms, certificate_no, checked_at')
+          .eq('visit_id', currentVisit.id)
+          .order('checked_at', { ascending: false }),
+        supabase
+          .from('v_visit_charges')
+          .select('*')
+          .eq('visit_id', currentVisit.id),
+      ]);
+
+      // Sign private bucket photo URLs (1h TTL) — never public URLs.
+      const photoRows = phRes.data ?? [];
+      const signedPhotos = await Promise.all(
+        photoRows.map(async (ph) => {
+          const { data } = await supabase.storage
+            .from('photos')
+            .createSignedUrl(ph.storage_path as string, 3600);
+          return { ...ph, signed_url: data?.signedUrl ?? null };
+        })
+      );
+
+      const placements = plRes.data ?? [];
+      const activePlacement = placements.find((p) => p.removed_at === null) ?? null;
+
+      return {
+        container,
+        visits,
+        currentVisit,
+        flags: flagsRes.data ?? [],
+        placement: activePlacement,
+        placements,
+        gateTxs: gateRes.data ?? [],
+        surveys: svRes.data ?? [],
+        photos: signedPhotos,
+        washJobs: washRes.data ?? [],
+        estimates: estRes.data ?? [],
+        ptiChecks: ptiRes.data ?? [],
+        charges: chRes.data ?? [],
+      };
+    },
+  });
+}
+
+export function useMastersVersion(depotId: string | null) {
+  return useQuery({
+    queryKey: ['masters-version', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 60_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('masters_version')
+        .select('*')
+        .eq('depot_id', depotId!);
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+}
+
+export function useDeviceHeartbeats(depotId: string | null) {
+  return useQuery({
+    queryKey: ['device-heartbeats', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('device_heartbeats_latest')
+        .select('*')
+        .eq('depot_id', depotId!);
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+}
+
+// ============================================================================
+// Batch 2 Hooks: Gate In, Pre-Advice, Surveys, Surveyor PWA & Photo Archive
+// ============================================================================
+
+export function useGateMasters(depotId: string | null) {
+  return useQuery({
+    queryKey: ['gate-masters', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [partiesRes, ownerCodesRes, typesRes, photoSlotsRes] = await Promise.all([
+        supabase
+          .from('parties')
+          .select('id, kind, name, short_name, active')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('name'),
+        supabase
+          .from('line_owner_codes')
+          .select('owner_code, party_id')
+          .eq('depot_id', depotId!)
+          .eq('active', true),
+        supabase
+          .from('container_types')
+          .select('id, iso_code, label, size_ft, type_group, tare_kg')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('iso_code'),
+        supabase
+          .from('photo_slots')
+          .select('code, label, hint, sort, required_look')
+          .eq('depot_id', depotId!)
+          .eq('survey_kind', 'gate_in')
+          .eq('active', true)
+          .order('sort'),
+      ]);
+
+      if (partiesRes.error) throw partiesRes.error;
+      if (ownerCodesRes.error) throw ownerCodesRes.error;
+      if (typesRes.error) throw typesRes.error;
+      if (photoSlotsRes.error) throw photoSlotsRes.error;
+
+      return {
+        parties: (partiesRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          name: string;
+          short_name: string | null;
+          active: boolean;
+        }>,
+        ownerCodes: (ownerCodesRes.data ?? []) as Array<{
+          owner_code: string;
+          party_id: string;
+        }>,
+        containerTypes: (typesRes.data ?? []) as Array<{
+          id: string;
+          iso_code: string;
+          label: string;
+          size_ft: number;
+          type_group: string;
+          tare_kg: number | null;
+        }>,
+        photoSlots: (photoSlotsRes.data ?? []) as Array<{
+          code: string;
+          label: string;
+          hint: string;
+          sort: number;
+          required_look: boolean;
+        }>,
+      };
+    },
+  });
+}
+
+export function usePreAdvices(depotId: string | null) {
+  return useQuery({
+    queryKey: ['pre-advices', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('pre_advices')
+        .select(
+          'id, kind, container_no, truck_no, driver_name, driver_mobile, eta, party_id, line_id, status, used_visit_id, created_at, line:parties!pre_advices_line_id_fkey(name, short_name), party:parties!pre_advices_party_id_fkey(name, short_name)'
+        )
+        .eq('depot_id', depotId!)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        kind: string;
+        container_no: string;
+        truck_no: string | null;
+        driver_name: string | null;
+        driver_mobile: string | null;
+        eta: string | null;
+        party_id: string | null;
+        line_id: string | null;
+        status: string;
+        used_visit_id: string | null;
+        created_at: string;
+        line: { name?: string; short_name?: string | null } | null;
+        party: { name?: string; short_name?: string | null } | null;
+      }>;
+    },
+  });
+}
+
+export function useSurveysList(depotId: string | null) {
+  return useQuery({
+    queryKey: ['surveys-list', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('surveys')
+        .select(
+          'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, status, container:containers(number, iso_code))'
+        )
+        .eq('depot_id', depotId!)
+        .order('occurred_at', { ascending: false })
+        .limit(150);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        visit_id: string | null;
+        pending_container_no: string | null;
+        kind: string;
+        mode: string;
+        grade: string;
+        condition: string;
+        cleanliness: string;
+        remarks: string;
+        send_to: string | null;
+        number: string | null;
+        occurred_at: string;
+        is_late_flagged: boolean;
+        visit: {
+          id?: string;
+          photo_status?: string;
+          status?: string;
+          container?: { number?: string; iso_code?: string | null } | null;
+        } | null;
+      }>;
+    },
+  });
+}
+
+export function usePhotoArchiveData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['photo-archive', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [archivesRes, exportsRes, pendingRes] = await Promise.all([
+        supabase
+          .from('photo_archives')
+          .select('id, visit_id, container_no, storage_path, photo_count, bytes, sha256, made_at, version')
+          .eq('depot_id', depotId!)
+          .order('made_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('photo_exports')
+          .select('id, filters, status, parts, visit_count, photo_count, bytes, error, expires_at, created_at')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        supabase
+          .from('v_pending_photos')
+          .select('*')
+          .eq('depot_id', depotId!),
+      ]);
+
+      if (archivesRes.error) throw archivesRes.error;
+      if (exportsRes.error) throw exportsRes.error;
+      if (pendingRes.error) throw pendingRes.error;
+
+      const archives = await Promise.all(
+        (archivesRes.data ?? []).map(async (row) => {
+          const { data } = await supabase.storage
+            .from('records')
+            .createSignedUrl(row.storage_path as string, 3600);
+          return { ...row, signed_url: data?.signedUrl ?? null };
+        })
+      );
+
+      return {
+        archives: archives as Array<{
+          id: string;
+          visit_id: string;
+          container_no: string;
+          storage_path: string;
+          photo_count: number;
+          bytes: number;
+          sha256: string;
+          made_at: string;
+          version: number;
+          signed_url: string | null;
+        }>,
+        exports: (exportsRes.data ?? []) as Array<{
+          id: string;
+          filters: Record<string, unknown>;
+          status: string;
+          parts: Array<{ path?: string; label?: string; bytes?: number }>;
+          visit_count: number;
+          photo_count: number;
+          bytes: number;
+          error: string | null;
+          expires_at: string;
+          created_at: string;
+        }>,
+        pendingPhotos: (pendingRes.data ?? []) as PendingPhotoRow[],
+      };
+    },
+  });
+}
+
+// ============================================================================
+// Batch 3 Hooks: Work Orders, Equipment, ROs, Leasing, Repo, Contracts & Gate Out
+// ============================================================================
+
+export function useWorkOrders(depotId: string | null) {
+  return useQuery({
+    queryKey: ['work-orders', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [woRes, eqRes] = await Promise.all([
+        supabase
+          .from('work_orders')
+          .select(
+            'id, kind, visit_id, from_ref, to_ref, equipment_id, assigned_to, status, started_at, completed_at, created_at, visit:container_visits(id, status, container:containers(number, iso_code))'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(120),
+        supabase
+          .from('equipment')
+          .select('id, code, name, kind, hour_meter, active')
+          .eq('depot_id', depotId!)
+          .order('code'),
+      ]);
+      if (woRes.error) throw woRes.error;
+      if (eqRes.error) throw eqRes.error;
+      return {
+        workOrders: (woRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          visit_id: string;
+          from_ref: string | null;
+          to_ref: string | null;
+          equipment_id: string | null;
+          assigned_to: string | null;
+          status: string;
+          started_at: string | null;
+          completed_at: string | null;
+          created_at: string;
+          visit: {
+            id?: string;
+            status?: string;
+            container?: { number?: string; iso_code?: string | null } | null;
+          } | null;
+        }>,
+        equipment: (eqRes.data ?? []) as Array<{
+          id: string;
+          code: string;
+          name: string;
+          kind: string;
+          hour_meter: number | null;
+          active: boolean;
+        }>,
+      };
+    },
+  });
+}
+
+export function useReleaseOrders(depotId: string | null) {
+  return useQuery({
+    queryKey: ['release-orders', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('release_orders')
+        .select(
+          'id, number, booking_no, line_id, exporter_id, cha_id, vessel, voyage, pod, valid_till, status, version, created_at, line:parties!release_orders_line_id_fkey(name, short_name), exporter:parties!release_orders_exporter_id_fkey(name, short_name), lines:release_order_lines(id, size_type, grade, qty, issued)'
+        )
+        .eq('depot_id', depotId!)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        number: string;
+        booking_no: string;
+        line_id: string;
+        exporter_id: string | null;
+        cha_id: string | null;
+        vessel: string | null;
+        voyage: string | null;
+        pod: string | null;
+        valid_till: string;
+        status: string;
+        version: number;
+        created_at: string;
+        line: { name?: string; short_name?: string | null } | null;
+        exporter: { name?: string; short_name?: string | null } | null;
+        lines: Array<{ id: string; size_type: string; grade: string; qty: number; issued: number }>;
+      }>;
+    },
+  });
+}
+
+export function useLeasingAuthorities(depotId: string | null) {
+  return useQuery({
+    queryKey: ['leasing-authorities', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('leasing_authorities')
+        .select(
+          'id, kind, number, lessor_id, lessee_id, size_type, qty, used, valid_till, status, version, lessor:parties!leasing_authorities_lessor_id_fkey(name, short_name), lessee:parties!leasing_authorities_lessee_id_fkey(name, short_name)'
+        )
+        .eq('depot_id', depotId!)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        kind: string;
+        number: string;
+        lessor_id: string;
+        lessee_id: string | null;
+        size_type: string;
+        qty: number;
+        used: number;
+        valid_till: string;
+        status: string;
+        version: number;
+        lessor: { name?: string; short_name?: string | null } | null;
+        lessee: { name?: string; short_name?: string | null } | null;
+      }>;
+    },
+  });
+}
+
+export function useRepoOrders(depotId: string | null) {
+  return useQuery({
+    queryKey: ['repo-orders', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('repo_orders')
+        .select(
+          'id, number, line_id, vessel, voyage, port, cut_off_at, size_type, grade, qty, sent, status, version, line:parties!repo_orders_line_id_fkey(name, short_name)'
+        )
+        .eq('depot_id', depotId!)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        number: string;
+        line_id: string;
+        vessel: string | null;
+        voyage: string | null;
+        port: string;
+        cut_off_at: string | null;
+        size_type: string;
+        grade: string;
+        qty: number;
+        sent: number;
+        status: string;
+        version: number;
+        line: { name?: string; short_name?: string | null } | null;
+      }>;
+    },
+  });
+}
+
+export function useContracts(depotId: string | null) {
+  return useQuery({
+    queryKey: ['contracts', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('contracts')
+        .select(
+          'id, party_id, name, valid_from, valid_to, free_days, auto_approve_limit_paise, damage_recovery_allowed, active, version, party:parties(name, short_name)'
+        )
+        .eq('depot_id', depotId!)
+        .order('valid_from', { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        party_id: string;
+        name: string;
+        valid_from: string;
+        valid_to: string | null;
+        free_days: Record<string, number>;
+        auto_approve_limit_paise: number;
+        damage_recovery_allowed: boolean;
+        active: boolean;
+        version: number;
+        party: { name?: string; short_name?: string | null } | null;
+      }>;
+    },
+  });
+}
+
+export function useVisitCharges(visitId: string | null) {
+  return useQuery({
+    queryKey: ['visit-charges', visitId],
+    enabled: Boolean(visitId) && isSupabaseConfigured(),
+    staleTime: 5_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('v_visit_charges')
+        .select('*')
+        .eq('visit_id', visitId!);
+      if (error) throw error;
+      return (data ?? []) as Array<Record<string, unknown>>;
+    },
+  });
+}
+
+// ============================================================================
+// Batch 4 Hooks: Washing, M&R, Reefer PTI, Invoices, Recovery, Collections & Tariffs
+// ============================================================================
+
+export function useWashData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['wash-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [jobsRes, typesRes] = await Promise.all([
+        supabase
+          .from('wash_jobs')
+          .select(
+            'id, visit_id, wash_type_code, before_grade, after_grade, status, started_at, done_at, certificate_no, created_at, visit:container_visits(id, container:containers(number, iso_code))'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('wash_types')
+          .select('code, name, default_rate_paise, upgrades_grade')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('code'),
+      ]);
+      if (jobsRes.error) throw jobsRes.error;
+      if (typesRes.error) throw typesRes.error;
+      return {
+        jobs: (jobsRes.data ?? []) as Array<{
+          id: string;
+          visit_id: string;
+          wash_type_code: string;
+          before_grade: string | null;
+          after_grade: string | null;
+          status: string;
+          started_at: string | null;
+          done_at: string | null;
+          certificate_no: string | null;
+          created_at: string;
+          visit: { id?: string; container?: { number?: string; iso_code?: string | null } | null } | null;
+        }>,
+        washTypes: (typesRes.data ?? []) as Array<{
+          code: string;
+          name: string;
+          default_rate_paise: number;
+          upgrades_grade: string | null;
+        }>,
+      };
+    },
+  });
+}
+
+export function useMrData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['mr-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [estRes, repRes] = await Promise.all([
+        supabase
+          .from('estimates')
+          .select(
+            'id, number, visit_id, party_id, status, total_paise, approved_paise, sent_at, decided_at, approval_ref, created_at, visit:container_visits(id, container:containers(number, iso_code)), party:parties(name, short_name)'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('repair_jobs')
+          .select('id, estimate_id, visit_id, status, started_at, done_at, created_at')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
+      ]);
+      if (estRes.error) throw estRes.error;
+      if (repRes.error) throw repRes.error;
+      return {
+        estimates: (estRes.data ?? []) as Array<{
+          id: string;
+          number: string;
+          visit_id: string;
+          party_id: string | null;
+          status: string;
+          total_paise: number;
+          approved_paise: number;
+          sent_at: string | null;
+          decided_at: string | null;
+          approval_ref: string | null;
+          created_at: string;
+          visit: { id?: string; container?: { number?: string; iso_code?: string | null } | null } | null;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+        repairs: (repRes.data ?? []) as Array<{
+          id: string;
+          estimate_id: string;
+          visit_id: string;
+          status: string;
+          started_at: string | null;
+          done_at: string | null;
+          created_at: string;
+        }>,
+      };
+    },
+  });
+}
+
+export function usePtiData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['pti-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('pti_checks')
+        .select(
+          'id, visit_id, unit_make, set_point_c, supply_air_c, return_air_c, alarms, result, certificate_no, checked_at, visit:container_visits(id, container:containers(number, iso_code))'
+        )
+        .eq('depot_id', depotId!)
+        .order('checked_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        visit_id: string;
+        unit_make: string;
+        set_point_c: number | null;
+        supply_air_c: number | null;
+        return_air_c: number | null;
+        alarms: string;
+        result: string;
+        certificate_no: string | null;
+        checked_at: string;
+        visit: { id?: string; container?: { number?: string; iso_code?: string | null } | null } | null;
+      }>;
+    },
+  });
+}
+
+export function useInvoicesData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['invoices-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('invoices')
+        .select(
+          'id, number, seq_no, fy, kind, party_id, place_of_supply, taxable_paise, cgst_paise, sgst_paise, igst_paise, round_off_paise, total_paise, paid_paise, credited_paise, irn, ack_no, status, finalised_at, due_date, created_at, party:parties(name, short_name, gstin)'
+        )
+        .eq('depot_id', depotId!)
+        .order('created_at', { ascending: false })
+        .limit(120);
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        number: string | null;
+        seq_no: number | null;
+        fy: string;
+        kind: string;
+        party_id: string;
+        place_of_supply: string;
+        taxable_paise: number;
+        cgst_paise: number;
+        sgst_paise: number;
+        igst_paise: number;
+        round_off_paise: number;
+        total_paise: number;
+        paid_paise: number;
+        credited_paise: number;
+        irn: string | null;
+        ack_no: string | null;
+        status: string;
+        finalised_at: string | null;
+        due_date: string | null;
+        created_at: string;
+        party: { name?: string; short_name?: string | null; gstin?: string | null } | null;
+      }>;
+    },
+  });
+}
+
+export function useDamageRecoveryData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['damage-recovery', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [linesRes, chargesRes] = await Promise.all([
+        supabase
+          .from('estimate_lines')
+          .select(
+            'id, estimate_id, location_code, component, damage_code, method_code, payer, line_status, line_total_paise, estimate:estimates(number, visit:container_visits(container:containers(number)))'
+          )
+          .eq('depot_id', depotId!)
+          .neq('payer', 'line')
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('charges')
+          .select('id, visit_id, charge_code, taxable_paise, status, reason, created_at')
+          .eq('depot_id', depotId!)
+          .eq('status', 'unbilled')
+          .order('created_at', { ascending: false })
+          .limit(100),
+      ]);
+      if (linesRes.error) throw linesRes.error;
+      if (chargesRes.error) throw chargesRes.error;
+      return {
+        recoveryLines: (linesRes.data ?? []) as Array<{
+          id: string;
+          estimate_id: string;
+          location_code: string;
+          component: string;
+          damage_code: string;
+          method_code: string;
+          payer: string;
+          line_status: string;
+          line_total_paise: number;
+          estimate: { number?: string; visit?: { container?: { number?: string } | null } | null } | null;
+        }>,
+        unbilledCharges: (chargesRes.data ?? []) as Array<{
+          id: string;
+          visit_id: string;
+          charge_code: string;
+          taxable_paise: number;
+          status: string;
+          reason: string | null;
+          created_at: string;
+        }>,
+      };
+    },
+  });
+}
+
+export function useCollectionsData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['collections-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [ageingRes, paymentsRes, openInvRes] = await Promise.all([
+        supabase.from('v_ar_ageing').select('*').eq('depot_id', depotId!),
+        supabase
+          .from('payments')
+          .select('id, party_id, mode, reference, amount_paise, tds_paise, unallocated_paise, received_at, party:parties(name)')
+          .eq('depot_id', depotId!)
+          .order('received_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('invoices')
+          .select('id, number, party_id, total_paise, paid_paise, credited_paise, status')
+          .eq('depot_id', depotId!)
+          .in('kind', ['tax', 'cash'])
+          .in('status', ['final', 'credited'])
+          .order('finalised_at', { ascending: false })
+          .limit(100),
+      ]);
+      if (ageingRes.error) throw ageingRes.error;
+      if (paymentsRes.error) throw paymentsRes.error;
+      if (openInvRes.error) throw openInvRes.error;
+      return {
+        ageing: (ageingRes.data ?? []) as Array<{
+          party_id: string;
+          party_name: string;
+          d0_30_paise: number;
+          d31_60_paise: number;
+          d61_90_paise: number;
+          d90_plus_paise: number;
+          total_due_paise: number;
+        }>,
+        payments: (paymentsRes.data ?? []) as Array<{
+          id: string;
+          party_id: string;
+          mode: string;
+          reference: string;
+          amount_paise: number;
+          tds_paise: number;
+          unallocated_paise: number;
+          received_at: string;
+          party: { name?: string } | null;
+        }>,
+        openInvoices: (openInvRes.data ?? []) as Array<{
+          id: string;
+          number: string | null;
+          party_id: string;
+          total_paise: number;
+          paid_paise: number;
+          credited_paise: number;
+          status: string;
+        }>,
+      };
+    },
+  });
+}
+
+export function useTariffsData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['tariffs-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [tariffsRes, ratesRes, linksRes] = await Promise.all([
+        supabase
+          .from('tariffs')
+          .select('id, name, kind, party_id, contract_id, active, party:parties(name)')
+          .eq('depot_id', depotId!)
+          .order('name'),
+        supabase
+          .from('tariff_rates')
+          .select('id, tariff_id, charge_code, size_type, slab_from_day, slab_to_day, rate_paise, unit, sac, gst_pct, bill_to, valid_from, valid_to')
+          .eq('depot_id', depotId!)
+          .order('charge_code'),
+        supabase
+          .from('party_tariff_links')
+          .select('id, party_id, relation, tariff_id, priority, party:parties!party_tariff_links_party_id_fkey(name), tariff:tariffs(name)')
+          .eq('depot_id', depotId!)
+          .order('priority'),
+      ]);
+      if (tariffsRes.error) throw tariffsRes.error;
+      if (ratesRes.error) throw ratesRes.error;
+      if (linksRes.error) throw linksRes.error;
+      return {
+        tariffs: (tariffsRes.data ?? []) as Array<{
+          id: string;
+          name: string;
+          kind: string;
+          party_id: string | null;
+          contract_id: string | null;
+          active: boolean;
+          party: { name?: string } | null;
+        }>,
+        rates: (ratesRes.data ?? []) as Array<{
+          id: string;
+          tariff_id: string;
+          charge_code: string;
+          size_type: string;
+          slab_from_day: number;
+          slab_to_day: number | null;
+          rate_paise: number;
+          unit: string;
+          sac: string;
+          gst_pct: number;
+          bill_to: string;
+          valid_from: string;
+          valid_to: string | null;
+        }>,
+        links: (linksRes.data ?? []) as Array<{
+          id: string;
+          party_id: string;
+          relation: string;
+          tariff_id: string;
+          priority: number;
+          party: { name?: string } | null;
+          tariff: { name?: string } | null;
+        }>,
+      };
+    },
+  });
+}
+
+// ============================================================================
+// Batch 5 Hooks: Reports, EDI, MIS, Parties, Masters, Documents, Comms,
+// Intelligence (pure SQL metrics), Settings & Portals
+// ============================================================================
+
+export function useReportsData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['reports-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [stockRes, gateRes, loloRes, dwellRes, mnrRes, gstr1Res, schedRes, runsRes, savedRes] =
+        await Promise.all([
+          supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!).limit(200),
+          supabase
+            .from('v_report_daily_gate')
+            .select('*')
+            .eq('depot_id', depotId!)
+            .order('occurred_at', { ascending: false })
+            .limit(200),
+          supabase
+            .from('v_report_lolo_register')
+            .select('*')
+            .eq('depot_id', depotId!)
+            .order('created_at', { ascending: false })
+            .limit(200),
+          supabase.from('v_report_ageing_dwell').select('*').eq('depot_id', depotId!),
+          supabase
+            .from('v_report_damage_mnr')
+            .select('*')
+            .eq('depot_id', depotId!)
+            .limit(200),
+          supabase
+            .from('v_report_gstr1')
+            .select('*')
+            .eq('depot_id', depotId!)
+            .order('invoice_date_ist', { ascending: false })
+            .limit(200),
+          supabase
+            .from('report_schedules')
+            .select('id, party_id, template_code, filters, schedule_cron, recipients, active, created_at, party:parties(name, short_name)')
+            .eq('depot_id', depotId!)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('report_runs')
+            .select('id, schedule_id, party_id, template_code, status, excel_path, pdf_path, row_count, error, ran_at, party:parties(name, short_name)')
+            .eq('depot_id', depotId!)
+            .order('ran_at', { ascending: false })
+            .limit(100),
+          supabase
+            .from('saved_reports')
+            .select('id, name, party_id, config, created_at')
+            .eq('depot_id', depotId!)
+            .order('created_at', { ascending: false }),
+        ]);
+
+      if (stockRes.error) throw stockRes.error;
+      if (gateRes.error) throw gateRes.error;
+      if (loloRes.error) throw loloRes.error;
+      if (dwellRes.error) throw dwellRes.error;
+      if (mnrRes.error) throw mnrRes.error;
+      if (gstr1Res.error) throw gstr1Res.error;
+      if (schedRes.error) throw schedRes.error;
+      if (runsRes.error) throw runsRes.error;
+      if (savedRes.error) throw savedRes.error;
+
+      return {
+        dailyStock: (stockRes.data ?? []) as DailyStockRow[],
+        dailyGate: (gateRes.data ?? []) as Array<{
+          gate_transaction_id: string;
+          visit_id: string;
+          tx_date_ist: string;
+          direction: string;
+          gate: string;
+          lane: string;
+          truck_no: string | null;
+          driver_name: string | null;
+          container_no: string;
+          iso_code: string | null;
+          owner_name: string | null;
+          transporter_name: string | null;
+          gate_pass_no: string | null;
+          eir_no: string | null;
+          occurred_at: string;
+          completed_at: string | null;
+        }>,
+        loloRegister: (loloRes.data ?? []) as Array<{
+          charge_id: string;
+          container_no: string;
+          iso_code: string | null;
+          charge_code: string;
+          qty: number;
+          rate_paise: number;
+          taxable_paise: number;
+          sac: string;
+          gst_pct: number;
+          bill_to: string;
+          bill_to_party_name: string | null;
+          status: string;
+          charge_date_ist: string;
+        }>,
+        ageingDwell: (dwellRes.data ?? []) as Array<{
+          owner_party_id: string | null;
+          owner_name: string;
+          b0_7: number;
+          b8_15: number;
+          b16_30: number;
+          b31_60: number;
+          b61_plus: number;
+          total_boxes: number;
+        }>,
+        damageMnr: (mnrRes.data ?? []) as Array<{
+          estimate_id: string;
+          estimate_no: string;
+          container_no: string;
+          iso_code: string | null;
+          party_name: string | null;
+          estimate_status: string;
+          total_paise: number;
+          approved_paise: number;
+          sent_at: string | null;
+          decided_at: string | null;
+          repair_status: string | null;
+          repair_done_at: string | null;
+        }>,
+        gstr1: (gstr1Res.data ?? []) as Array<{
+          invoice_id: string;
+          fy: string;
+          kind: string;
+          gstr1_section: string;
+          invoice_no: string | null;
+          invoice_date_ist: string | null;
+          recipient_name: string;
+          recipient_gstin: string | null;
+          place_of_supply: string;
+          sac: string | null;
+          description: string | null;
+          taxable_paise: number | null;
+          gst_pct: number | null;
+          cgst_paise: number | null;
+          sgst_paise: number | null;
+          igst_paise: number | null;
+          line_total_paise: number | null;
+          invoice_total_paise: number;
+          irn: string | null;
+          status: string;
+        }>,
+        schedules: (schedRes.data ?? []) as Array<{
+          id: string;
+          party_id: string | null;
+          template_code: string;
+          filters: Record<string, unknown>;
+          schedule_cron: string;
+          recipients: string[];
+          active: boolean;
+          created_at: string;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+        runs: (runsRes.data ?? []) as Array<{
+          id: string;
+          schedule_id: string | null;
+          party_id: string | null;
+          template_code: string;
+          status: string;
+          excel_path: string | null;
+          pdf_path: string | null;
+          row_count: number | null;
+          error: string | null;
+          ran_at: string;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+        savedReports: (savedRes.data ?? []) as Array<{
+          id: string;
+          name: string;
+          party_id: string | null;
+          config: Record<string, unknown>;
+          created_at: string;
+        }>,
+      };
+    },
+  });
+}
+
+export function useEdiData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['edi-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [partnersRes, msgsRes] = await Promise.all([
+        supabase
+          .from('edi_partners')
+          .select('id, party_id, format, transport, config, active, updated_at, party:parties(name, short_name)')
+          .eq('depot_id', depotId!)
+          .order('format'),
+        supabase
+          .from('edi_messages')
+          .select('id, partner_id, party_id, direction, kind, visit_id, payload_path, status, attempts, last_error, sent_at, created_at, party:parties(name, short_name)')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(150),
+      ]);
+      if (partnersRes.error) throw partnersRes.error;
+      if (msgsRes.error) throw msgsRes.error;
+      return {
+        partners: (partnersRes.data ?? []) as Array<{
+          id: string;
+          party_id: string;
+          format: string;
+          transport: string;
+          config: Record<string, unknown>;
+          active: boolean;
+          updated_at: string;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+        messages: (msgsRes.data ?? []) as Array<{
+          id: string;
+          partner_id: string;
+          party_id: string;
+          direction: string;
+          kind: string;
+          visit_id: string | null;
+          payload_path: string | null;
+          status: string;
+          attempts: number;
+          last_error: string | null;
+          sent_at: string | null;
+          created_at: string;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+      };
+    },
+  });
+}
+
+export function usePartiesFull(depotId: string | null) {
+  return useQuery({
+    queryKey: ['parties-full', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [partiesRes, codesRes] = await Promise.all([
+        supabase
+          .from('parties')
+          .select('id, kind, name, short_name, gstin, state_code, address, credit_days, contacts, active, version, updated_at')
+          .eq('depot_id', depotId!)
+          .order('kind')
+          .order('name'),
+        supabase
+          .from('line_owner_codes')
+          .select('id, party_id, owner_code, active, party:parties(name, short_name)')
+          .eq('depot_id', depotId!)
+          .order('owner_code'),
+      ]);
+      if (partiesRes.error) throw partiesRes.error;
+      if (codesRes.error) throw codesRes.error;
+      return {
+        parties: (partiesRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          name: string;
+          short_name: string | null;
+          gstin: string | null;
+          state_code: string;
+          address: string;
+          credit_days: number;
+          contacts: unknown[];
+          active: boolean;
+          version: number;
+          updated_at: string;
+        }>,
+        ownerCodes: (codesRes.data ?? []) as Array<{
+          id: string;
+          party_id: string;
+          owner_code: string;
+          active: boolean;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+      };
+    },
+  });
+}
+
+export function useMastersData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['masters-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 20_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [typesRes, trucksRes, driversRes, dmgRes, repRes, washRes, eqRes, partiesRes] =
+        await Promise.all([
+          supabase
+            .from('container_types')
+            .select('id, iso_code, label, size_ft, type_group, teu, tare_kg, max_gross_kg, active')
+            .eq('depot_id', depotId!)
+            .order('iso_code'),
+          supabase
+            .from('trucks')
+            .select('id, truck_no, transporter_id, active, transporter:parties(name, short_name)')
+            .eq('depot_id', depotId!)
+            .order('truck_no'),
+          supabase
+            .from('drivers')
+            .select('id, name, mobile, licence_no, transporter_id, active, transporter:parties(name, short_name)')
+            .eq('depot_id', depotId!)
+            .order('name'),
+          supabase
+            .from('damage_codes')
+            .select('id, code, name, default_rate_paise, active')
+            .eq('depot_id', depotId!)
+            .order('code'),
+          supabase
+            .from('repair_methods')
+            .select('id, code, name, default_rate_paise, active')
+            .eq('depot_id', depotId!)
+            .order('code'),
+          supabase
+            .from('wash_types')
+            .select('id, code, name, default_rate_paise, upgrades_grade, active')
+            .eq('depot_id', depotId!)
+            .order('code'),
+          supabase
+            .from('equipment')
+            .select('id, code, name, kind, hour_meter, active')
+            .eq('depot_id', depotId!)
+            .order('code'),
+          supabase
+            .from('parties')
+            .select('id, kind, name, short_name')
+            .eq('depot_id', depotId!)
+            .eq('active', true)
+            .order('name'),
+        ]);
+      if (typesRes.error) throw typesRes.error;
+      if (trucksRes.error) throw trucksRes.error;
+      if (driversRes.error) throw driversRes.error;
+      if (dmgRes.error) throw dmgRes.error;
+      if (repRes.error) throw repRes.error;
+      if (washRes.error) throw washRes.error;
+      if (eqRes.error) throw eqRes.error;
+      if (partiesRes.error) throw partiesRes.error;
+
+      return {
+        containerTypes: (typesRes.data ?? []) as Array<{
+          id: string;
+          iso_code: string;
+          label: string;
+          size_ft: number;
+          type_group: string;
+          teu: number;
+          tare_kg: number | null;
+          max_gross_kg: number | null;
+          active: boolean;
+        }>,
+        trucks: (trucksRes.data ?? []) as Array<{
+          id: string;
+          truck_no: string;
+          transporter_id: string | null;
+          active: boolean;
+          transporter: { name?: string; short_name?: string | null } | null;
+        }>,
+        drivers: (driversRes.data ?? []) as Array<{
+          id: string;
+          name: string;
+          mobile: string | null;
+          licence_no: string | null;
+          transporter_id: string | null;
+          active: boolean;
+          transporter: { name?: string; short_name?: string | null } | null;
+        }>,
+        damageCodes: (dmgRes.data ?? []) as Array<{
+          id: string;
+          code: string;
+          name: string;
+          default_rate_paise: number;
+          active: boolean;
+        }>,
+        repairMethods: (repRes.data ?? []) as Array<{
+          id: string;
+          code: string;
+          name: string;
+          default_rate_paise: number;
+          active: boolean;
+        }>,
+        washTypes: (washRes.data ?? []) as Array<{
+          id: string;
+          code: string;
+          name: string;
+          default_rate_paise: number;
+          upgrades_grade: string | null;
+          active: boolean;
+        }>,
+        equipment: (eqRes.data ?? []) as Array<{
+          id: string;
+          code: string;
+          name: string;
+          kind: string;
+          hour_meter: number;
+          active: boolean;
+        }>,
+        parties: (partiesRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          name: string;
+          short_name: string | null;
+        }>,
+      };
+    },
+  });
+}
+
+export function useDocumentsData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['documents-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('documents')
+        .select('id, doc_type, number, visit_id, storage_path, sha256, version, reprint_count, used_at, voided_at, void_reason, created_at')
+        .eq('depot_id', depotId!)
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (error) throw error;
+
+      const rows = await Promise.all(
+        (data ?? []).map(async (doc) => {
+          if (!doc.storage_path) return { ...doc, signed_url: null };
+          const { data: signed } = await supabase.storage
+            .from('documents')
+            .createSignedUrl(doc.storage_path as string, 3600);
+          return { ...doc, signed_url: signed?.signedUrl ?? null };
+        })
+      );
+
+      return rows as Array<{
+        id: string;
+        doc_type: string;
+        number: string;
+        visit_id: string | null;
+        storage_path: string | null;
+        sha256: string | null;
+        version: number;
+        reprint_count: number;
+        used_at: string | null;
+        voided_at: string | null;
+        void_reason: string | null;
+        created_at: string;
+        signed_url: string | null;
+      }>;
+    },
+  });
+}
+
+export function useCommunicationsData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['communications-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [notifRes, depotRes] = await Promise.all([
+        supabase
+          .from('notifications')
+          .select('id, channel, recipient, template_code, visit_id, status, attempts, last_error, sent_at, created_at')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(150),
+        supabase.from('depots').select('id, settings').eq('id', depotId!).maybeSingle(),
+      ]);
+      if (notifRes.error) throw notifRes.error;
+      if (depotRes.error) throw depotRes.error;
+      const settings = (depotRes.data?.settings ?? {}) as Record<string, unknown>;
+      return {
+        notifications: (notifRes.data ?? []) as Array<{
+          id: string;
+          channel: string;
+          recipient: string;
+          template_code: string;
+          visit_id: string | null;
+          status: string;
+          attempts: number;
+          last_error: string | null;
+          sent_at: string | null;
+          created_at: string;
+        }>,
+        notificationSettings: (settings.notifications ?? {}) as Record<string, unknown>,
+      };
+    },
+  });
+}
+
+export function useIntelligenceData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['intelligence-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [stockRes, gateRes, dwellRes, mnrRes, pendingRes, arRes] = await Promise.all([
+        supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!),
+        supabase
+          .from('v_report_daily_gate')
+          .select('tx_date_ist, direction, owner_name')
+          .eq('depot_id', depotId!)
+          .order('occurred_at', { ascending: false })
+          .limit(500),
+        supabase.from('v_report_ageing_dwell').select('*').eq('depot_id', depotId!),
+        supabase
+          .from('v_report_damage_mnr')
+          .select('estimate_status, total_paise, approved_paise, party_name')
+          .eq('depot_id', depotId!),
+        supabase.from('v_pending_photos').select('visit_id, is_overdue').eq('depot_id', depotId!),
+        supabase.from('v_ar_ageing').select('total_due_paise, d90_plus_paise').eq('depot_id', depotId!),
+      ]);
+      if (stockRes.error) throw stockRes.error;
+      if (gateRes.error) throw gateRes.error;
+      if (dwellRes.error) throw dwellRes.error;
+      if (mnrRes.error) throw mnrRes.error;
+      if (pendingRes.error) throw pendingRes.error;
+      if (arRes.error) throw arRes.error;
+
+      return {
+        stock: (stockRes.data ?? []) as DailyStockRow[],
+        gateMoves: (gateRes.data ?? []) as Array<{
+          tx_date_ist: string;
+          direction: string;
+          owner_name: string | null;
+        }>,
+        dwell: (dwellRes.data ?? []) as Array<{
+          owner_name: string;
+          b0_7: number;
+          b8_15: number;
+          b16_30: number;
+          b31_60: number;
+          b61_plus: number;
+          total_boxes: number;
+        }>,
+        mnr: (mnrRes.data ?? []) as Array<{
+          estimate_status: string;
+          total_paise: number;
+          approved_paise: number;
+          party_name: string | null;
+        }>,
+        pendingPhotos: (pendingRes.data ?? []) as Array<{ visit_id: string; is_overdue: boolean }>,
+        arRows: (arRes.data ?? []) as Array<{ total_due_paise: number; d90_plus_paise: number }>,
+      };
+    },
+  });
+}
+
+export function useSettingsData(depotId: string | null, companyId: string | null) {
+  return useQuery({
+    queryKey: ['settings-data', depotId, companyId],
+    enabled: Boolean(depotId) && Boolean(companyId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [companyRes, depotRes, layoutsRes, devicesRes, membersRes, profilesRes, rolesRes, partiesRes] =
+        await Promise.all([
+          supabase
+            .from('companies')
+            .select('id, legal_name, gstin, pan, state_code, logo_path, is_demo, version')
+            .eq('id', companyId!)
+            .single(),
+          supabase
+            .from('depots')
+            .select('id, code, name, address, gstin, state_code, published_app_url, settings, version')
+            .eq('id', depotId!)
+            .single(),
+          supabase
+            .from('yard_layouts')
+            .select('id, name, version, status, plot_w_m, plot_l_m, default_max_tiers, sha256, activated_at, created_at')
+            .eq('depot_id', depotId!)
+            .order('version', { ascending: false }),
+          supabase
+            .from('devices')
+            .select('id, label, kind, last_seen_at, revoked_at, revoke_reason, app_version, storage_persisted, created_at')
+            .eq('depot_id', depotId!)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('memberships')
+            .select('id, user_id, role, party_id, active, updated_at')
+            .eq('depot_id', depotId!)
+            .order('role'),
+          supabase
+            .from('profiles')
+            .select('user_id, full_name, phone, active')
+            .eq('company_id', companyId!),
+          supabase.from('roles').select('code, name, description').order('code'),
+          supabase
+            .from('parties')
+            .select('id, kind, name, short_name')
+            .eq('depot_id', depotId!)
+            .eq('active', true)
+            .order('name'),
+        ]);
+      if (companyRes.error) throw companyRes.error;
+      if (depotRes.error) throw depotRes.error;
+      if (layoutsRes.error) throw layoutsRes.error;
+      if (devicesRes.error) throw devicesRes.error;
+      if (membersRes.error) throw membersRes.error;
+      if (profilesRes.error) throw profilesRes.error;
+      if (rolesRes.error) throw rolesRes.error;
+      if (partiesRes.error) throw partiesRes.error;
+
+      const profileByUser = new Map<
+        string,
+        { full_name: string; phone: string | null; active: boolean }
+      >();
+      for (const p of profilesRes.data ?? []) {
+        profileByUser.set(p.user_id as string, {
+          full_name: p.full_name as string,
+          phone: (p.phone as string | null) ?? null,
+          active: Boolean(p.active),
+        });
+      }
+
+      const members = (membersRes.data ?? []).map((m) => {
+        const prof = profileByUser.get(m.user_id as string);
+        return {
+          id: m.id as string,
+          user_id: m.user_id as string,
+          role: m.role as string,
+          party_id: (m.party_id as string | null) ?? null,
+          active: Boolean(m.active),
+          full_name: prof?.full_name ?? (m.user_id as string).slice(0, 8),
+          phone: prof?.phone ?? null,
+        };
+      });
+
+      return {
+        company: companyRes.data as {
+          id: string;
+          legal_name: string;
+          gstin: string | null;
+          pan: string | null;
+          state_code: string;
+          logo_path: string | null;
+          is_demo: boolean;
+          version: number;
+        },
+        depot: depotRes.data as {
+          id: string;
+          code: string;
+          name: string;
+          address: string;
+          gstin: string | null;
+          state_code: string;
+          published_app_url: string | null;
+          settings: Record<string, unknown>;
+          version: number;
+        },
+        layouts: (layoutsRes.data ?? []) as Array<{
+          id: string;
+          name: string;
+          version: number;
+          status: string;
+          plot_w_m: number | null;
+          plot_l_m: number | null;
+          default_max_tiers: number;
+          sha256: string;
+          activated_at: string | null;
+          created_at: string;
+        }>,
+        devices: (devicesRes.data ?? []) as Array<{
+          id: string;
+          label: string;
+          kind: string;
+          last_seen_at: string | null;
+          revoked_at: string | null;
+          revoke_reason: string | null;
+          app_version: string | null;
+          storage_persisted: boolean | null;
+          created_at: string;
+        }>,
+        members,
+        roles: (rolesRes.data ?? []) as Array<{
+          code: string;
+          name: string;
+          description: string;
+        }>,
+        parties: (partiesRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          name: string;
+          short_name: string | null;
+        }>,
+      };
+    },
+  });
+}
+
+export function usePortalData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['portal-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [paRes, apptRes, ledgerRes, partiesRes] = await Promise.all([
+        supabase
+          .from('pre_advices')
+          .select('id, kind, container_no, truck_no, driver_name, eta, status, created_at')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('appointments')
+          .select('id, party_id, direction, hour_slot, container_no, truck_no, status, created_at, party:parties(name, short_name)')
+          .eq('depot_id', depotId!)
+          .order('hour_slot', { ascending: false })
+          .limit(100),
+        supabase
+          .from('v_party_ledger')
+          .select('*')
+          .eq('depot_id', depotId!)
+          .order('entry_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('parties')
+          .select('id, kind, name, short_name')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('name'),
+      ]);
+      if (paRes.error) throw paRes.error;
+      if (apptRes.error) throw apptRes.error;
+      if (ledgerRes.error) throw ledgerRes.error;
+      if (partiesRes.error) throw partiesRes.error;
+
+      return {
+        preAdvices: (paRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          container_no: string;
+          truck_no: string | null;
+          driver_name: string | null;
+          eta: string | null;
+          status: string;
+          created_at: string;
+        }>,
+        appointments: (apptRes.data ?? []) as Array<{
+          id: string;
+          party_id: string | null;
+          direction: string;
+          hour_slot: string;
+          container_no: string | null;
+          truck_no: string | null;
+          status: string;
+          created_at: string;
+          party: { name?: string; short_name?: string | null } | null;
+        }>,
+        ledger: (ledgerRes.data ?? []) as Array<{
+          party_id: string;
+          entry_at: string | null;
+          entry_kind: string;
+          ref_no: string | null;
+          debit_paise: number;
+          credit_paise: number;
+        }>,
+        parties: (partiesRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          name: string;
+          short_name: string | null;
+        }>,
+      };
+    },
+  });
+}
+
+export function useLinePortalData(depotId: string | null) {
+  return useQuery({
+    queryKey: ['line-portal-data', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [stockRes, estRes, roRes, ediRes] = await Promise.all([
+        supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!).limit(200),
+        supabase
+          .from('estimates')
+          .select('id, number, total_paise, approved_paise, status, sent_at, visit:container_visits(container:containers(number))')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('release_orders')
+          .select('id, number, booking_no, vessel, voyage, pod, valid_till, status, lines:release_order_lines(id, size_type, grade, qty, issued)')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('edi_messages')
+          .select('id, direction, kind, status, sent_at, created_at')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(50),
+      ]);
+      if (stockRes.error) throw stockRes.error;
+      if (estRes.error) throw estRes.error;
+      if (roRes.error) throw roRes.error;
+      if (ediRes.error) throw ediRes.error;
+      return {
+        stock: (stockRes.data ?? []) as DailyStockRow[],
+        estimates: (estRes.data ?? []) as Array<{
+          id: string;
+          number: string;
+          total_paise: number;
+          approved_paise: number;
+          status: string;
+          sent_at: string | null;
+          visit: { container?: { number?: string } | null } | null;
+        }>,
+        releaseOrders: (roRes.data ?? []) as Array<{
+          id: string;
+          number: string;
+          booking_no: string;
+          vessel: string | null;
+          voyage: string | null;
+          pod: string | null;
+          valid_till: string;
+          status: string;
+          lines: Array<{ id: string; size_type: string; grade: string; qty: number; issued: number }>;
+        }>,
+        ediMessages: (ediRes.data ?? []) as Array<{
+          id: string;
+          direction: string;
+          kind: string;
+          status: string;
+          sent_at: string | null;
+          created_at: string;
+        }>,
+      };
+    },
+  });
+}

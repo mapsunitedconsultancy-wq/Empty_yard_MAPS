@@ -1,0 +1,11 @@
+# Exclude local env, caches, and test files on direct CLI deploys
+.env
+.env.local
+.env.*
+.next
+node_modules
+*.log
+*.tsbuildinfo
+**/*.test.ts
+**/*.test.tsx
+**/__tests__/**

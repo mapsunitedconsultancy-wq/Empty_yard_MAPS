@@ -1,0 +1,76 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: var(--font-fraunces), Georgia, serif;
+    --font-sans: var(--font-jakarta), -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+    --bg-canvas: #F4EFE6;
+    --bg-surface: #FFFFFF;
+    --bg-subtle: #EDE6DA;
+    --text-primary: #0A1628;
+    --text-secondary: #475569;
+    --border-hairline: #E2DBD0;
+    --accent-amber: #E88B2A;
+    --brand-navy: #0A1628;
+  }
+
+  .dark {
+    --bg-canvas: #0B1320;
+    --bg-surface: #131D2E;
+    --bg-subtle: #1B273B;
+    --text-primary: #F1F5F9;
+    --text-secondary: #94A3B8;
+    --border-hairline: #233047;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+main h1.font-display {
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+main table thead th {
+  height: 36px;
+  font-size: 13px;
+}
+
+main table tbody td {
+  height: 40px;
+  font-size: 13px;
+}
+
+@keyframes locateRingIntro {
+  0% { opacity: 0.25; transform: scale(0.92); }
+  25% { opacity: 1; transform: scale(1.14); }
+  50% { opacity: 0.35; transform: scale(0.96); }
+  75% { opacity: 1; transform: scale(1.1); }
+  100% { opacity: 0.95; transform: scale(1); }
+}
+
+.locate-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: locateRingIntro 2.4s ease-in-out 1 forwards;
+}
