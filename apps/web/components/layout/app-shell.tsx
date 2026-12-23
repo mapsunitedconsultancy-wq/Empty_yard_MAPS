@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -45,9 +46,13 @@ import {
   X,
 } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
-import { SyncStatusPill } from '@/components/sync-status-pill';
-import { GlobalSearchModal } from '@/components/ui/global-search-modal';
+import { LiveSyncStatusPill } from '@/components/sync-status-pill';
 import { cn } from '@/lib/utils';
+
+const GlobalSearchModal = dynamic(
+  () => import('@/components/ui/global-search-modal').then((m) => m.GlobalSearchModal),
+  { ssr: false }
+);
 
 interface NavItem {
   label: string;
@@ -170,7 +175,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     activeMembership,
     activeDepotId,
     setActiveDepotId,
-    syncStatus,
     signOut,
   } = useDepotSession();
 
@@ -284,6 +288,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       <Link
                         key={it.href}
                         href={it.href}
+                        prefetch={grp.title === 'TODAY' ? undefined : false}
                         onClick={() => setMobileMenuOpen(false)}
                         className={cn(
                           'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
@@ -382,7 +387,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </kbd>
             </button>
 
-            <SyncStatusPill status={syncStatus} className="hidden sm:inline-flex" />
+            <LiveSyncStatusPill className="hidden sm:inline-flex" />
 
             <div className="relative">
               <button
@@ -480,7 +485,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      {searchOpen ? (
+        <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
+      ) : null}
     </div>
   );
 }

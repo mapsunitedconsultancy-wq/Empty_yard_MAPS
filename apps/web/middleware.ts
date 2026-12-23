@@ -9,6 +9,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next({ request });
   }
 
+  const hasAuthCookie = request.cookies.getAll().some((c) => c.name.startsWith('sb-'));
+  if (!hasAuthCookie) {
+    return NextResponse.next({ request });
+  }
+
   let response = NextResponse.next({ request });
   const supabase = createServerClient(url, anonKey, {
     cookies: {
@@ -27,13 +32,11 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  // Refresh session cookies on navigation without blocking public health/static routes.
+  // Refresh session cookies on server-authenticated API routes only.
   await supabase.auth.getUser();
   return response;
 }
 
 export const config = {
-  matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|api/health|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
-  ],
+  matcher: ['/api/docs/:path*', '/api/admin/:path*'],
 };

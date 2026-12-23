@@ -3,9 +3,11 @@
 // Single data access layer for MAPS Empty Yard Pro screens (TanStack Query).
 // Screens NEVER call supabase directly — they read via these hooks and write via syncSend().
 
-import { useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '../supabase/client';
 import { istDateKey } from '../domain/dates';
+export { useSessionMemberships, type MembershipRow } from './session';
 import type {
   DailyStockRow,
   GateQueueRow,
@@ -17,56 +19,6 @@ import type {
   YardFeatureRow,
   YardLayoutRow,
 } from './types';
-
-export interface MembershipRow {
-  id: string;
-  company_id: string;
-  depot_id: string;
-  role: string;
-  party_id: string | null;
-  active: boolean;
-  depot: {
-    id: string;
-    code: string;
-    name: string;
-    state_code: string;
-    settings: Record<string, unknown>;
-  } | null;
-  company: {
-    id: string;
-    legal_name: string;
-    is_demo: boolean;
-  } | null;
-}
-
-export function useSessionMemberships() {
-  return useQuery({
-    queryKey: ['session-memberships'],
-    enabled: isSupabaseConfigured(),
-    staleTime: 60_000,
-    queryFn: async () => {
-      const supabase = getSupabaseBrowserClient();
-      const { data: userRes, error: userErr } = await supabase.auth.getUser();
-      if (userErr || !userRes.user) {
-        return { user: null, memberships: [] as MembershipRow[] };
-      }
-
-      const { data, error } = await supabase
-        .from('memberships')
-        .select(
-          'id, company_id, depot_id, role, party_id, active, depot:depots(id, code, name, state_code, settings), company:companies(id, legal_name, is_demo)'
-        )
-        .eq('user_id', userRes.user.id)
-        .eq('active', true);
-
-      if (error) throw error;
-      return {
-        user: userRes.user,
-        memberships: (data ?? []) as unknown as MembershipRow[],
-      };
-    },
-  });
-}
 
 export function useActiveYardLayout(depotId: string | null) {
   return useQuery({
@@ -87,50 +39,64 @@ export function useActiveYardLayout(depotId: string | null) {
   });
 }
 
+async function fetchSlotStack(depotId: string): Promise<SlotStackRow[]> {
+  const supabase = getSupabaseBrowserClient();
+  const { data, error } = await supabase
+    .from('slot_stack')
+    .select('*')
+    .eq('depot_id', depotId)
+    .order('code');
+  if (error) throw error;
+  return (data ?? []) as SlotStackRow[];
+}
+
 export function useSlotStack(depotId: string | null) {
   return useQuery({
     queryKey: ['slot-stack', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 15_000,
-    queryFn: async () => {
-      const supabase = getSupabaseBrowserClient();
-      const { data, error } = await supabase
-        .from('slot_stack')
-        .select('*')
-        .eq('depot_id', depotId!);
-      if (error) throw error;
-      return (data ?? []) as SlotStackRow[];
-    },
+    staleTime: 30_000,
+    queryFn: () => fetchSlotStack(depotId!),
   });
 }
 
-/** Complete data-driven yard map bundle: active layout + blocks + features + areas + live stacks. */
-export function useYardMapData(depotId: string | null) {
+/** Static/rarely-changing yard geometry cached for 10 min, parallelized across 2 round-trips. */
+export function useYardLayoutGeometry(depotId: string | null) {
   return useQuery({
-    queryKey: ['yard-map-bundle', depotId],
+    queryKey: ['yard-layout-geometry', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 30_000,
+    staleTime: 10 * 60_000,
+    gcTime: 30 * 60_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const { data: layout, error: layoutErr } = await supabase
-        .from('yard_layouts')
-        .select('id, name, version, status, plot_w_m, plot_l_m, default_max_tiers, source_json, activated_at')
-        .eq('depot_id', depotId!)
-        .eq('status', 'active')
-        .maybeSingle();
-      if (layoutErr) throw layoutErr;
+      const [layoutRes, areasRes] = await Promise.all([
+        supabase
+          .from('yard_layouts')
+          .select('id, name, version, status, plot_w_m, plot_l_m, default_max_tiers, source_json, activated_at')
+          .eq('depot_id', depotId!)
+          .eq('status', 'active')
+          .maybeSingle(),
+        supabase
+          .from('areas')
+          .select('id, layout_id, code, name, kind, size_ft, x0, y0, x1, y1, active')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('code'),
+      ]);
+      if (layoutRes.error) throw layoutRes.error;
+      if (areasRes.error) throw areasRes.error;
 
+      const layout = (layoutRes.data as YardLayoutRow | null) ?? null;
+      const areas = (areasRes.data ?? []) as YardAreaRow[];
       if (!layout) {
         return {
           layout: null as YardLayoutRow | null,
           blocks: [] as YardBlockRow[],
           features: [] as YardFeatureRow[],
-          areas: [] as YardAreaRow[],
-          slots: [] as SlotStackRow[],
+          areas,
         };
       }
 
-      const [blocksRes, featuresRes, areasRes, slotsRes] = await Promise.all([
+      const [blocksRes, featuresRes] = await Promise.all([
         supabase
           .from('blocks')
           .select('id, layout_id, code, name, size_ft, size_type_group, purpose, lie, aisle_side, served_from, both_ends, bays_count, rows_count, max_tiers, x0, y0, x1, y1, use_note')
@@ -140,40 +106,55 @@ export function useYardMapData(depotId: string | null) {
           .from('yard_features')
           .select('id, layout_id, kind, name, geom, props')
           .eq('layout_id', layout.id),
-        supabase
-          .from('areas')
-          .select('id, layout_id, code, name, kind, size_ft, x0, y0, x1, y1, active')
-          .eq('depot_id', depotId!)
-          .eq('active', true)
-          .order('code'),
-        supabase
-          .from('slot_stack')
-          .select('*')
-          .eq('depot_id', depotId!)
-          .order('code'),
       ]);
 
       if (blocksRes.error) throw blocksRes.error;
       if (featuresRes.error) throw featuresRes.error;
-      if (areasRes.error) throw areasRes.error;
-      if (slotsRes.error) throw slotsRes.error;
 
       return {
-        layout: layout as YardLayoutRow,
+        layout,
         blocks: (blocksRes.data ?? []) as YardBlockRow[],
         features: (featuresRes.data ?? []) as YardFeatureRow[],
-        areas: (areasRes.data ?? []) as YardAreaRow[],
-        slots: (slotsRes.data ?? []) as SlotStackRow[],
+        areas,
       };
     },
   });
+}
+
+/** Complete data-driven yard map bundle composing cached geometry + live slot stacks in parallel. */
+export function useYardMapData(depotId: string | null) {
+  const geomQuery = useYardLayoutGeometry(depotId);
+  const slotQuery = useSlotStack(depotId);
+
+  const data = useMemo(() => {
+    if (!geomQuery.data || !slotQuery.data) return undefined;
+    return {
+      layout: geomQuery.data.layout,
+      blocks: geomQuery.data.blocks,
+      features: geomQuery.data.features,
+      areas: geomQuery.data.areas,
+      slots: slotQuery.data,
+    };
+  }, [geomQuery.data, slotQuery.data]);
+
+  const refetch = async () => {
+    await Promise.all([geomQuery.refetch(), slotQuery.refetch()]);
+  };
+
+  return {
+    data,
+    isLoading: geomQuery.isLoading || slotQuery.isLoading,
+    isFetching: geomQuery.isFetching || slotQuery.isFetching,
+    error: geomQuery.error ?? slotQuery.error ?? null,
+    refetch,
+  };
 }
 
 export function useGateQueue(depotId: string | null) {
   return useQuery({
     queryKey: ['gate-queue', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 10_000,
+    staleTime: 45_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase
@@ -190,7 +171,7 @@ export function usePendingPhotos(depotId: string | null) {
   return useQuery({
     queryKey: ['pending-photos', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 15_000,
+    staleTime: 45_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase
@@ -207,7 +188,7 @@ export function useDailyStock(depotId: string | null) {
   return useQuery({
     queryKey: ['daily-stock', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 15_000,
+    staleTime: 45_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase
@@ -246,7 +227,7 @@ export function useDepotSummary(depotId: string | null) {
   return useQuery({
     queryKey: ['dashboard', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 15_000,
+    staleTime: 45_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const [visitsRes, gateQueueRes, pendingRes, roRes, lastSeqRes] = await Promise.all([
@@ -287,10 +268,11 @@ export function useDepotSummary(depotId: string | null) {
 }
 
 export function useDashboardData(depotId: string | null) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: ['dashboard-details', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 15_000,
+    staleTime: 45_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const todayKey = istDateKey(new Date());
@@ -308,9 +290,13 @@ export function useDashboardData(depotId: string | null) {
         eqRes,
         invRes,
         gateQueueRes,
-        slotCapRes,
+        slots,
       ] = await Promise.all([
-        supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!),
+        supabase
+          .from('v_report_daily_stock')
+          .select('*')
+          .eq('depot_id', depotId!)
+          .order('in_at', { ascending: false }),
         supabase
           .from('v_report_daily_gate')
           .select('direction, tx_date_ist, occurred_at')
@@ -361,20 +347,30 @@ export function useDashboardData(depotId: string | null) {
           .in('status', ['final', 'credited'])
           .gte('finalised_at', `${monthPrefix}-01T00:00:00+05:30`),
         supabase.from('v_gate_queue').select('*').eq('depot_id', depotId!),
-        supabase.from('slot_stack').select('max_tiers').eq('depot_id', depotId!),
+        queryClient.fetchQuery({
+          queryKey: ['slot-stack', depotId],
+          queryFn: () => fetchSlotStack(depotId!),
+          staleTime: 30_000,
+        }),
       ]);
 
       const stock = (stockRes.data ?? []) as DailyStockRow[];
+      const gateQueue = (gateQueueRes.data ?? []) as GateQueueRow[];
       const gateToday = (gateTodayRes.data ?? []) as Array<{
         direction: string;
         tx_date_ist: string;
         occurred_at: string;
       }>;
       const pendingPhotos = (pendingPhotosRes.data ?? []) as PendingPhotoRow[];
-      const slotCapacity = (slotCapRes.data ?? []).reduce(
-        (sum, s) => sum + (Number((s as { max_tiers?: number }).max_tiers) || 0),
-        0
-      );
+      const slotCapacity = slots.reduce((sum, s) => sum + (Number(s.max_tiers) || 0), 0);
+
+      // Warm sibling screen caches so navigating from Dashboard to Stock/Gate/Photos is instant.
+      if (!stockRes.error) queryClient.setQueryData(['daily-stock', depotId], stock);
+      if (!gateQueueRes.error) queryClient.setQueryData(['gate-queue', depotId], gateQueue);
+      if (!pendingPhotosRes.error) {
+        queryClient.setQueryData(['pending-photos', depotId], pendingPhotos);
+      }
+
       const loloRows = (loloRes.data ?? []) as Array<{ rate_paise: number }>;
       const invoices = (invRes.data ?? []) as Array<{ total_paise: number; kind: string }>;
       const monthRevenuePaise = invoices.reduce((sum, inv) => {
@@ -385,7 +381,7 @@ export function useDashboardData(depotId: string | null) {
       return {
         stock,
         gateToday,
-        gateQueue: (gateQueueRes.data ?? []) as GateQueueRow[],
+        gateQueue,
         pendingPhotos,
         slotCapacity,
         releaseOrders: (roRes.data ?? []) as Array<{
@@ -988,7 +984,7 @@ export function useContracts(depotId: string | null) {
   return useQuery({
     queryKey: ['contracts', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase
@@ -1339,7 +1335,7 @@ export function useTariffsData(depotId: string | null) {
   return useQuery({
     queryKey: ['tariffs-data', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 30_000,
+    staleTime: 5 * 60_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const [tariffsRes, ratesRes, linksRes] = await Promise.all([
@@ -1642,7 +1638,7 @@ export function usePartiesFull(depotId: string | null) {
   return useQuery({
     queryKey: ['parties-full', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 15_000,
+    staleTime: 5 * 60_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const [partiesRes, codesRes] = await Promise.all([
@@ -1691,7 +1687,7 @@ export function useMastersData(depotId: string | null) {
   return useQuery({
     queryKey: ['masters-data', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
-    staleTime: 20_000,
+    staleTime: 5 * 60_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const [typesRes, trucksRes, driversRes, dmgRes, repRes, washRes, eqRes, partiesRes] =

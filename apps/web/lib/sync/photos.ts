@@ -3,7 +3,6 @@
 // strictly AFTER command outbox is empty, emit photo.attach, delete local only after
 // server SHA-256 verification.
 
-import * as tus from 'tus-js-client';
 import { formatIstDateTime } from '../domain/dates';
 import { getSyncDb } from './db';
 import { computeBackoffMs, syncSend } from './sender';
@@ -214,7 +213,8 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
   };
 }
 
-function uploadOneViaTus(row: UploadRow, token: string, cfg: UploadWorkerConfig): Promise<void> {
+async function uploadOneViaTus(row: UploadRow, token: string, cfg: UploadWorkerConfig): Promise<void> {
+  const tus = await import('tus-js-client');
   return new Promise((resolve, reject) => {
     let lastPctBucket = -1;
     const upload = new tus.Upload(row.blob, {

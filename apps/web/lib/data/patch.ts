@@ -10,6 +10,8 @@ function scheduleDashboardRefresh(queryClient: QueryClient, depotId: string): vo
   dashboardTimer = setTimeout(() => {
     dashboardTimer = null;
     void queryClient.invalidateQueries({ queryKey: ['dashboard', depotId] });
+    void queryClient.invalidateQueries({ queryKey: ['dashboard-details', depotId] });
+    void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
     void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });
     void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
   }, 2_000);
@@ -44,7 +46,10 @@ export function patchQueryCacheFromEvent(
     case 'slot.blocked':
     case 'slot.reserved':
     case 'slot.released':
+      void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
+      break;
     case 'layout.activated':
+      void queryClient.invalidateQueries({ queryKey: ['yard-layout-geometry', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
       break;
     case 'photo.attached':

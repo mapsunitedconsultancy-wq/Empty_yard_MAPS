@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft, CheckCircle2, Play, RefreshCw, Truck } from 'lucide-react';
-import { useDepotSession } from '@/components/providers';
+import { useDepotSession, useSyncStatus } from '@/components/providers';
 import { SyncStatusPill } from '@/components/sync-status-pill';
 import { EmptyTableState } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
@@ -13,7 +13,8 @@ import { formatContainerNo } from '@/lib/domain/iso6346';
 import { drain, syncSend } from '@/lib/sync';
 
 export default function HandlerTabletPage() {
-  const { activeDepotId, userEmail, syncStatus } = useDepotSession();
+  const { activeDepotId, userEmail } = useDepotSession();
+  const syncStatus = useSyncStatus();
   const woQuery = useWorkOrders(activeDepotId);
   const [filter, setFilter] = useState<'active' | 'completed'>('active');
   const [msg, setMsg] = useState<string | null>(null);

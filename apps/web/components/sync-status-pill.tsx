@@ -1,8 +1,14 @@
 'use client';
 
 import { AlertTriangle, CheckCircle2, Clock, CloudOff, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useSyncStatus } from '@/components/providers';
 import type { SyncStatusSnapshot } from '@/lib/sync/types';
 import { cn } from '@/lib/utils';
+
+export function LiveSyncStatusPill({ className }: { className?: string }) {
+  const status = useSyncStatus();
+  return <SyncStatusPill status={status} className={className} />;
+}
 
 export function SyncStatusPill({
   status,

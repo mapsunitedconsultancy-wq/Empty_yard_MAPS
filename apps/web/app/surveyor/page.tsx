@@ -2,7 +2,6 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import QRCode from 'qrcode';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -29,7 +28,7 @@ import {
   ROOF_SKIP_REASONS,
   type GatePhotoSlotSpec,
 } from '@/components/gate/camera-photo-studio';
-import { useDepotSession } from '@/components/providers';
+import { useDepotSession, useSyncStatus } from '@/components/providers';
 import { SyncStatusPill } from '@/components/sync-status-pill';
 import { StatusChip } from '@/components/ui/status-chip';
 import {
@@ -111,7 +110,8 @@ interface SubmittedSummary {
 
 export default function SurveyorPwaPage() {
   const queryClient = useQueryClient();
-  const { activeDepotId, activeMembership, userEmail, syncStatus } = useDepotSession();
+  const { activeDepotId, activeMembership, userEmail } = useDepotSession();
+  const syncStatus = useSyncStatus();
   const configured = isSupabaseConfigured();
 
   const mastersQuery = useGateMasters(activeDepotId);
@@ -169,12 +169,17 @@ export default function SurveyorPwaPage() {
     if (typeof window === 'undefined') return;
     const url = `${window.location.origin}/surveyor`;
     setMobileUrl(url);
+    // Skip generating the desktop launch QR code on phone viewports.
+    if (window.innerWidth < 1024) return;
     let active = true;
-    QRCode.toDataURL(url, {
-      width: 148,
-      margin: 1,
-      color: { dark: '#0A1628', light: '#FFFFFF' },
-    })
+    void import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(url, {
+          width: 148,
+          margin: 1,
+          color: { dark: '#0A1628', light: '#FFFFFF' },
+        })
+      )
       .then((d) => {
         if (active) setQrDataUrl(d);
       })

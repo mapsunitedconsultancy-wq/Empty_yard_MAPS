@@ -3,21 +3,26 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
-  configurePhotoUploader,
-  drainPhotoUploads,
+  clearSessionCache,
+  readSessionCache,
+  useSessionMemberships,
+  type MembershipRow,
+} from '@/lib/data/session';
+import { patchQueryCacheFromEvent } from '@/lib/data/patch';
+import { requestPersistentStorage } from '@/lib/sync/db';
+import { startDeviceHeartbeat } from '@/lib/sync/heartbeat';
+import { subscribeDepot, type DepotSubscriptionHandle } from '@/lib/sync/realtime';
+import {
   onSyncStatusChange,
   registerSyncTransport,
   registerUploadDrainHook,
-  requestPersistentStorage,
-  startDeviceHeartbeat,
   startSyncLifecycle,
-  subscribeDepot,
-  type CommandEnvelope,
-  type CommandResult,
-  type DepotSubscriptionHandle,
-  type SyncStatusSnapshot,
-} from '@/lib/sync';
-import { patchQueryCacheFromEvent, useSessionMemberships, type MembershipRow } from '@/lib/data';
+} from '@/lib/sync/sender';
+import type {
+  CommandEnvelope,
+  CommandResult,
+  SyncStatusSnapshot,
+} from '@/lib/sync/types';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 const DEFAULT_SYNC_STATUS: SyncStatusSnapshot = {
@@ -34,6 +39,22 @@ const DEFAULT_SYNC_STATUS: SyncStatusSnapshot = {
   lastEventSeq: 0,
 };
 
+function sameSyncSnapshot(a: SyncStatusSnapshot, b: SyncStatusSnapshot): boolean {
+  return (
+    a.queuedCount === b.queuedCount &&
+    a.retryCount === b.retryCount &&
+    a.needsAttentionCount === b.needsAttentionCount &&
+    a.uploadsWaitingCount === b.uploadsWaitingCount &&
+    a.online === b.online &&
+    a.clockOffsetMs === b.clockOffsetMs &&
+    a.clockSkewWarning === b.clockSkewWarning &&
+    a.deviceRevoked === b.deviceRevoked &&
+    a.storagePersisted === b.storagePersisted &&
+    a.updateWaiting === b.updateWaiting &&
+    a.lastEventSeq === b.lastEventSeq
+  );
+}
+
 interface DepotSessionContextValue {
   configured: boolean;
   loading: boolean;
@@ -43,11 +64,11 @@ interface DepotSessionContextValue {
   activeDepotId: string | null;
   setActiveDepotId: (depotId: string) => void;
   deviceId: string | null;
-  syncStatus: SyncStatusSnapshot;
   signOut: () => Promise<void>;
 }
 
 const DepotSessionContext = createContext<DepotSessionContextValue | null>(null);
+const SyncStatusContext = createContext<SyncStatusSnapshot>(DEFAULT_SYNC_STATUS);
 
 function SessionSyncBridge({ children }: { children: React.ReactNode }) {
   const configured = isSupabaseConfigured();
@@ -56,7 +77,10 @@ function SessionSyncBridge({ children }: { children: React.ReactNode }) {
       new QueryClient({
         defaultOptions: {
           queries: {
+            staleTime: 60_000,
+            gcTime: 15 * 60_000,
             refetchOnWindowFocus: false,
+            refetchOnReconnect: true,
             retry: 1,
           },
         },
@@ -87,6 +111,16 @@ function SessionSyncInner({
   );
   const subRef = useRef<DepotSubscriptionHandle | null>(null);
 
+  // Hydration-safe instant session warm-start from sessionStorage (verified in background).
+  useEffect(() => {
+    if (!configured) return;
+    if (queryClient.getQueryData(['session-memberships']) !== undefined) return;
+    const cached = readSessionCache();
+    if (cached) {
+      queryClient.setQueryData(['session-memberships'], cached, { updatedAt: 0 });
+    }
+  }, [configured, queryClient]);
+
   const sessionQuery = useSessionMemberships();
   const memberships = useMemo(
     () => sessionQuery.data?.memberships ?? [],
@@ -109,6 +143,9 @@ function SessionSyncInner({
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        clearSessionCache();
+      }
       if (
         event === 'SIGNED_IN' ||
         event === 'SIGNED_OUT' ||
@@ -126,7 +163,9 @@ function SessionSyncInner({
   // Wire single shared sync transport once Supabase env is configured.
   useEffect(() => {
     void requestPersistentStorage();
-    const stopStatus = onSyncStatusChange(setSyncStatus);
+    const stopStatus = onSyncStatusChange((next) => {
+      setSyncStatus((prev) => (sameSyncSnapshot(prev, next) ? prev : next));
+    });
     if (!configured) {
       return () => stopStatus();
     }
@@ -155,25 +194,33 @@ function SessionSyncInner({
       onApplied: () => {
         if (activeDepotId) {
           void queryClient.invalidateQueries({ queryKey: ['dashboard', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['dashboard-details', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] });
         }
       },
     });
 
-    configurePhotoUploader({
-      supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      getAccessToken: async () => {
-        const { data } = await supabase.auth.getSession();
-        return data.session?.access_token ?? null;
-      },
-      onProgress: (payload) => {
-        void subRef.current?.sendUploadProgress(payload);
-      },
+    // Lazy-load the photo uploader so tus-js-client & canvas code stay out of the critical bundle.
+    let active = true;
+    void import('@/lib/sync/photos').then(({ configurePhotoUploader, drainPhotoUploads }) => {
+      if (!active) return;
+      configurePhotoUploader({
+        supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        getAccessToken: async () => {
+          const { data } = await supabase.auth.getSession();
+          return data.session?.access_token ?? null;
+        },
+        onProgress: (payload) => {
+          void subRef.current?.sendUploadProgress(payload);
+        },
+      });
+      registerUploadDrainHook(() => drainPhotoUploads({ deviceId: null }));
     });
-
-    registerUploadDrainHook(() => drainPhotoUploads({ deviceId: null }));
 
     const stopLifecycle = startSyncLifecycle();
     return () => {
+      active = false;
       stopStatus();
       stopLifecycle();
     };
@@ -226,11 +273,11 @@ function SessionSyncInner({
       activeDepotId,
       setActiveDepotId: setSelectedDepotId,
       deviceId: null,
-      syncStatus,
       signOut: async () => {
         if (!configured) return;
         const supabase = getSupabaseBrowserClient();
         await supabase.auth.signOut();
+        clearSessionCache();
         queryClient.clear();
       },
     }),
@@ -242,14 +289,15 @@ function SessionSyncInner({
       memberships,
       activeMembership,
       activeDepotId,
-      syncStatus,
       queryClient,
     ]
   );
 
   return (
     <DepotSessionContext.Provider value={value}>
-      {children}
+      <SyncStatusContext.Provider value={syncStatus}>
+        {children}
+      </SyncStatusContext.Provider>
     </DepotSessionContext.Provider>
   );
 }
@@ -264,4 +312,8 @@ export function useDepotSession(): DepotSessionContextValue {
     throw new Error('useDepotSession must be used inside AppProviders');
   }
   return ctx;
+}
+
+export function useSyncStatus(): SyncStatusSnapshot {
+  return useContext(SyncStatusContext);
 }

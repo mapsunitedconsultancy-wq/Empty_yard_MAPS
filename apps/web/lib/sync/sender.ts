@@ -460,40 +460,62 @@ export async function drain(): Promise<void> {
   });
 }
 
-/** Start browser wake triggers (online, visibilitychange, 15s interval + health probe). */
+const IDLE_HEALTH_PROBE_MS = 60_000;
+const INITIAL_HEALTH_PROBE_DELAY_MS = 1_500;
+
+/** Start browser wake triggers (online, visibilitychange, throttled health probe). */
 export function startSyncLifecycle(): () => void {
   if (typeof window === 'undefined') return () => undefined;
 
-  const onOnline = () => {
-    void probeServerHealth().then((ok) => {
+  let lastHealthProbeAt = 0;
+
+  const probeAndDrain = (force = false) => {
+    void (async () => {
+      if (!force && isCurrentlyOnline()) {
+        const db = getSyncDb();
+        const [outboxWaiting, uploadsWaiting] = await Promise.all([
+          db.outbox.where('state').anyOf('queued', 'sending', 'retry').count(),
+          db.uploads.where('state').anyOf('saved', 'uploading', 'failed').count(),
+        ]);
+        if (
+          outboxWaiting === 0 &&
+          uploadsWaiting === 0 &&
+          Date.now() - lastHealthProbeAt < IDLE_HEALTH_PROBE_MS
+        ) {
+          return;
+        }
+      }
+      lastHealthProbeAt = Date.now();
+      const ok = await probeServerHealth();
       if (ok) void drain();
       void notifyStatus();
-    });
+    })();
   };
+
+  const onOnline = () => probeAndDrain(true);
   const onVisibility = () => {
     if (document.visibilityState === 'visible') {
-      void probeServerHealth().then((ok) => {
-        if (ok) void drain();
-        void notifyStatus();
-      });
+      probeAndDrain(true);
     }
   };
 
   window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onVisibility);
 
+  // Defer the first health probe slightly so it does not compete with initial Supabase queries.
+  const initialProbeTimer = setTimeout(() => {
+    probeAndDrain(true);
+  }, INITIAL_HEALTH_PROBE_DELAY_MS);
+
   if (periodicTimer) clearInterval(periodicTimer);
   periodicTimer = setInterval(() => {
-    void probeServerHealth().then((ok) => {
-      if (ok) void drain();
-      void notifyStatus();
-    });
+    probeAndDrain(false);
   }, 15_000);
 
-  void probeServerHealth().then(() => void notifyStatus());
   void drain();
 
   return () => {
+    clearTimeout(initialProbeTimer);
     window.removeEventListener('online', onOnline);
     document.removeEventListener('visibilitychange', onVisibility);
     if (periodicTimer) {
