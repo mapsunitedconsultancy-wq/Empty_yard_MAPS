@@ -50,6 +50,7 @@ import {
   drain,
   drainPhotoUploads,
   getSyncDb,
+  releaseSurveyPhotos,
   syncSend,
   type OutboxRow,
 } from '@/lib/sync';
@@ -97,6 +98,7 @@ interface CapturedThumb {
 
 interface SubmittedSummary {
   surveyId: string;
+  surveyNumber: string | null;
   containerNo: string;
   grade: string;
   condition: string;
@@ -444,13 +446,15 @@ export default function SurveyorPwaPage() {
       showToast('err', 'Sign in first to save photos.');
       return;
     }
+    const effectiveVisitId = input.targetVisitId ?? visitId;
+    const holdUntilSubmit = input.stage === 'GATE_IN' && !effectiveVisitId;
     try {
       const res = await captureAndStorePhoto({
         file: input.blob,
         depotId: activeDepotId,
         deviceId: null,
         surveyId,
-        visitId: input.targetVisitId ?? visitId,
+        visitId: effectiveVisitId,
         slotCode: input.slotCode,
         slotLabel: input.slotLabel,
         containerNo: input.targetContainerNo ?? (iso.normalized || containerNo || 'BOX'),
@@ -459,6 +463,7 @@ export default function SurveyorPwaPage() {
         stage: input.stage,
         takenPlace: input.stage === 'ADDED_LATER' ? formattedMarkCode || 'In yard' : '',
         source: input.source,
+        holdUntilSubmit,
       });
       const url = URL.createObjectURL(res.thumb);
       createdUrlsRef.current.push(url);
@@ -491,7 +496,9 @@ export default function SurveyorPwaPage() {
         }));
         showToast('ok', `${input.slotLabel} saved (${Math.round(res.bytes / 1024)} KB)`);
       }
-      void drainPhotoUploads();
+      if (input.stage === 'ADDED_LATER' || Boolean(effectiveVisitId)) {
+        void drainPhotoUploads();
+      }
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Could not save photo.');
     }
@@ -543,6 +550,10 @@ export default function SurveyorPwaPage() {
         }
       }
 
+      if (activeVisitId) {
+        await releaseSurveyPhotos(surveyId, activeVisitId);
+      }
+
       const finalGrade = opts.quick && qsCondition === 'Damaged' ? 'C' : grade;
       const finalRemarks = [
         remarks.trim(),
@@ -572,6 +583,20 @@ export default function SurveyorPwaPage() {
         }
       );
 
+      const surveyRow = await waitForOutboxResult(surveyCmdId, 6_000);
+      if (surveyRow?.state === 'needs_attention' || surveyRow?.state === 'rejected') {
+        showToast('err', surveyRow.last_error ?? 'Survey submission was rejected.');
+        return;
+      }
+      const serverSurveyNo =
+        typeof surveyRow?.result?.survey_number === 'string'
+          ? surveyRow.result.survey_number
+          : null;
+
+      if (!activeVisitId) {
+        await releaseSurveyPhotos(surveyId, null);
+      }
+
       const usePlaceLater = opts.quick ? qsPlaceLater : placeLater;
       const baseSlotCode = activeLocBlock
         ? `${activeLocBlock.code}-${String(locBay).padStart(2, '0')}-${String(locRow).padStart(2, '0')}`
@@ -589,7 +614,7 @@ export default function SurveyorPwaPage() {
           },
           { depotId: activeDepotId, dependsOn: [surveyCmdId] }
         );
-        await syncSend(
+        const completeCmdId = await syncSend(
           'gate.in_complete',
           {
             visit_id: activeVisitId,
@@ -598,13 +623,17 @@ export default function SurveyorPwaPage() {
           },
           { depotId: activeDepotId, dependsOn: [resCmdId] }
         );
+        await waitForOutboxResult(completeCmdId, 5_000);
       }
+
+      void drain();
 
       const photoDone = Object.keys(capturedPhotos).length;
       const isPending = opts.quick || (photoSlots.length > 0 && photoDone < photoSlots.length);
 
       setDoneSummary({
         surveyId,
+        surveyNumber: serverSurveyNo,
         containerNo: iso.normalized,
         grade: finalGrade,
         condition: finalRemarks || 'Sound, no damage found',
@@ -613,14 +642,16 @@ export default function SurveyorPwaPage() {
         surveyType: opts.quick ? 'quick' : 'full',
         visitId: activeVisitId,
         timestampIso: new Date().toISOString(),
-        syncedLabel: activeVisitId ? 'Uploaded / Syncing' : 'Saved offline — will sync',
+        syncedLabel: serverSurveyNo ? 'Uploaded' : activeVisitId ? 'Uploading…' : 'Saved offline — will sync',
       });
       setScreen('done');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['pending-photos', activeDepotId] }),
-        queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard-details', activeDepotId] }),
       ]);
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Unable to submit Gate-In survey.');
@@ -694,6 +725,7 @@ export default function SurveyorPwaPage() {
       );
       setDoneSummary({
         surveyId: newSrvId,
+        surveyNumber: null,
         containerNo: row.container_no,
         grade,
         condition: remarks.trim() || `${kind} completed`,
@@ -2235,7 +2267,7 @@ export default function SurveyorPwaPage() {
               {doneSummary.surveyType === 'quick' ? 'Quick survey submitted' : 'Survey submitted'}
             </div>
             <div className="inline-block rounded-lg bg-emerald-700/80 px-3 py-1 font-mono-code text-xs font-bold">
-              {doneSummary.surveyId.slice(0, 8).toUpperCase()} · {doneSummary.syncedLabel}
+              {doneSummary.surveyNumber ?? doneSummary.surveyId.slice(0, 8).toUpperCase()} · {doneSummary.syncedLabel}
             </div>
             <div className="space-y-1 rounded-xl bg-emerald-700/40 p-3 text-left text-xs">
               <div>

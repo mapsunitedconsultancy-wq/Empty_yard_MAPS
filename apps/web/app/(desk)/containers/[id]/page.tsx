@@ -272,6 +272,14 @@ export default function ContainerDetailPage({
                   <div className="flex items-center gap-2">
                     <GradeChip grade={sv.grade as string} />
                     <span className="font-mono-code text-slate-500">{formatIstDateTime(sv.occurred_at as string)}</span>
+                    <a
+                      href={`/api/docs/survey/${encodeURIComponent(sv.id as string)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      View PDF
+                    </a>
                   </div>
                 </div>
               ))}

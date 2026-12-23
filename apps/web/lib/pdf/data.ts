@@ -51,6 +51,8 @@ async function loadDepotHeader(depotId: string, userEmail: string): Promise<Depo
   };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function loadGateDocPdfData(
   kind: 'gatepass' | 'eir' | 'survey',
   identifier: string,
@@ -63,15 +65,194 @@ export async function loadGateDocPdfData(
     query = query.eq('gate_pass_no', identifier);
   } else if (kind === 'eir') {
     query = query.eq('eir_no', identifier);
+  } else if (UUID_RE.test(identifier)) {
+    query = query.eq('survey_id', identifier);
   } else {
-    query = query.or(`survey_id.eq.${identifier},survey_number.eq.${identifier}`);
+    query = query.eq('survey_number', identifier);
   }
 
-  const { data: row, error } = await query.order('occurred_at', { ascending: false }).limit(1).maybeSingle();
-  if (error || !row) return null;
+  const { data: viewRow, error } = await query
+    .order('occurred_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  let row: Record<string, unknown> | null = !error && viewRow ? (viewRow as Record<string, unknown>) : null;
+
+  // Fallback for surveys without a matching v_gate_doc row (e.g., pending arrival, reinspection, or gate-out).
+  if (!row && kind === 'survey') {
+    const svQuery = supabase
+      .from('surveys')
+      .select(
+        'id, depot_id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, seal_no, remarks, number, occurred_at'
+      );
+    const { data: sv, error: svErr } = await (UUID_RE.test(identifier)
+      ? svQuery.eq('id', identifier)
+      : svQuery.eq('number', identifier)
+    ).maybeSingle();
+
+    if (svErr || !sv) return null;
+
+    const visitId = (sv.visit_id as string | null) ?? null;
+    let containerNo = (sv.pending_container_no as string | null) ?? '—';
+    let isoCode: string | null = null;
+    let sizeTypeLabel: string | null = null;
+    let sizeFt: number | null = null;
+    let tareKg: number | null = null;
+    let maxGrossKg: number | null = null;
+    let cscYear: number | null = null;
+    let lineName: string | null = null;
+    let slotCode: string | null = null;
+    let tier: number | null = null;
+    let gate = 'Gate 1';
+    let lane = '1';
+    let direction: 'in' | 'out' = sv.kind === 'gate_out' ? 'out' : 'in';
+    let truckNo: string | null = null;
+    let driverName: string | null = null;
+    let driverMobile: string | null = null;
+    let driverLicence: string | null = null;
+    let transporterName: string | null = null;
+    let gatePassNo: string | null = null;
+    let eirNo: string | null = null;
+
+    if (visitId) {
+      const [visitRes, gtRes, plRes] = await Promise.all([
+        supabase
+          .from('container_visits')
+          .select(
+            'id, container:containers(number, iso_code, csc_year, tare_kg, max_gross_kg, owner:parties!containers_owner_party_id_fkey(name))'
+          )
+          .eq('id', visitId)
+          .maybeSingle(),
+        supabase
+          .from('gate_transactions')
+          .select(
+            'direction, gate, lane, truck_no, driver_name, driver_mobile, driver_licence, gate_pass_no, eir_no, transporter:parties!gate_transactions_transporter_id_fkey(name)'
+          )
+          .eq('visit_id', visitId)
+          .order('occurred_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('placements')
+          .select('tier, slot:slots(code)')
+          .eq('visit_id', visitId)
+          .is('removed_at', null)
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      const cObj = (visitRes.data?.container ?? null) as {
+        number?: string;
+        iso_code?: string | null;
+        csc_year?: number | null;
+        tare_kg?: number | null;
+        max_gross_kg?: number | null;
+        owner?: { name?: string } | null;
+      } | null;
+      if (cObj) {
+        containerNo = cObj.number ?? containerNo;
+        isoCode = cObj.iso_code ?? null;
+        cscYear = cObj.csc_year ?? null;
+        tareKg = cObj.tare_kg ?? null;
+        maxGrossKg = cObj.max_gross_kg ?? null;
+        lineName = cObj.owner?.name ?? null;
+        if (isoCode) {
+          const { data: ct } = await supabase
+            .from('container_types')
+            .select('label, size_ft')
+            .eq('depot_id', sv.depot_id as string)
+            .eq('iso_code', isoCode)
+            .maybeSingle();
+          if (ct) {
+            sizeTypeLabel = (ct.label as string | null) ?? null;
+            sizeFt = (ct.size_ft as number | null) ?? null;
+          }
+        }
+      }
+
+      if (gtRes.data) {
+        const gt = gtRes.data as Record<string, unknown>;
+        direction = gt.direction === 'out' ? 'out' : 'in';
+        gate = String(gt.gate ?? 'Gate 1');
+        lane = String(gt.lane ?? '1');
+        truckNo = (gt.truck_no as string | null) ?? null;
+        driverName = (gt.driver_name as string | null) ?? null;
+        driverMobile = (gt.driver_mobile as string | null) ?? null;
+        driverLicence = (gt.driver_licence as string | null) ?? null;
+        gatePassNo = (gt.gate_pass_no as string | null) ?? null;
+        eirNo = (gt.eir_no as string | null) ?? null;
+        const tr = gt.transporter as { name?: string } | null;
+        transporterName = tr?.name ?? null;
+      }
+
+      if (plRes.data) {
+        const pl = plRes.data as { tier?: number | null; slot?: { code?: string } | null };
+        slotCode = pl.slot?.code ?? null;
+        tier = pl.tier ?? null;
+      }
+    }
+
+    row = {
+      depot_id: sv.depot_id,
+      visit_id: visitId,
+      direction,
+      gate,
+      lane,
+      occurred_at: sv.occurred_at,
+      gate_pass_no: gatePassNo,
+      eir_no: eirNo,
+      survey_id: sv.id,
+      survey_number: sv.number,
+      survey_mode: sv.mode,
+      container_no: containerNo,
+      iso_code: isoCode,
+      size_type_label: sizeTypeLabel,
+      size_ft: sizeFt,
+      tare_kg: tareKg,
+      max_gross_kg: maxGrossKg,
+      csc_year: cscYear,
+      line_name: lineName,
+      grade: sv.grade,
+      condition: sv.condition,
+      cleanliness: sv.cleanliness,
+      seal_no: sv.seal_no,
+      slot_code: slotCode,
+      tier,
+      truck_no: truckNo,
+      driver_name: driverName,
+      driver_mobile: driverMobile,
+      driver_licence: driverLicence,
+      transporter_name: transporterName,
+      survey_remarks: sv.remarks,
+      lift_charge_code: null,
+      lift_rate_paise: null,
+      lift_gst_pct: null,
+      lift_bill_to: null,
+    };
+  }
+
+  if (!row) return null;
 
   const header = await loadDepotHeader(row.depot_id as string, userEmail);
   const surveyId = (row.survey_id as string | null) ?? null;
+  const visitId = (row.visit_id as string | null) ?? null;
+
+  const photosPromise = (() => {
+    const base = supabase
+      .from('photos')
+      .select('slot_code, thumb_path, storage_path, is_sample')
+      .eq('is_current', true);
+    if (visitId && surveyId) {
+      return base.or(`visit_id.eq.${visitId},owner_id.eq.${surveyId}`).order('created_at');
+    }
+    if (visitId) {
+      return base.eq('visit_id', visitId).order('created_at');
+    }
+    if (surveyId) {
+      return base.eq('owner_id', surveyId).order('created_at');
+    }
+    return Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null });
+  })();
 
   const [damagesRes, photosRes] = await Promise.all([
     surveyId
@@ -81,23 +262,33 @@ export async function loadGateDocPdfData(
           .eq('survey_id', surveyId)
           .order('created_at')
       : Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null }),
-    supabase
-      .from('photos')
-      .select('slot_code, thumb_path, storage_path')
-      .eq('visit_id', row.visit_id as string)
-      .order('created_at'),
+    photosPromise,
   ]);
 
   const photosWithUrls = await Promise.all(
     (photosRes.data ?? []).map(async (p) => {
       const storagePath = (p.thumb_path as string | null) ?? (p.storage_path as string | null);
-      if (!storagePath) return { slotCode: String(p.slot_code), label: String(p.slot_code), url: null };
-      const { data: signed } = await supabase.storage.from('photos').createSignedUrl(storagePath, 300);
+      if (!storagePath) {
+        return { slotCode: String(p.slot_code), label: String(p.slot_code), url: null };
+      }
+      let dataUrl: string | null = null;
+      try {
+        const { data: blob, error: dlErr } = await supabase.storage
+          .from('photos')
+          .download(storagePath);
+        if (!dlErr && blob) {
+          const buf = Buffer.from(await blob.arrayBuffer());
+          const mime = blob.type || (storagePath.endsWith('.png') ? 'image/png' : 'image/jpeg');
+          dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        }
+      } catch {
+        dataUrl = null;
+      }
       return {
         slotCode: String(p.slot_code).toUpperCase(),
         label: String(p.slot_code),
-        url: signed?.signedUrl ?? null,
-        isSample: header.isDemo,
+        url: dataUrl,
+        isSample: Boolean(p.is_sample),
       };
     })
   );

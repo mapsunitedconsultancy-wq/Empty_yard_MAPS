@@ -32,6 +32,8 @@ export interface CapturePhotoInput {
   stage?: UploadRow['stage'];
   takenPlace?: string;
   source?: UploadRow['source'];
+  /** Defer upload until the survey/visit submit call assigns the real visit_id. */
+  holdUntilSubmit?: boolean;
 }
 
 export interface CapturePhotoOutput {
@@ -197,7 +199,7 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
     storage_path: storagePath,
     bytes_sent: 0,
     attempts: 0,
-    next_try_at: 0,
+    next_try_at: input.holdUntilSubmit ? Number.MAX_SAFE_INTEGER : 0,
     state: 'saved',
   };
 
@@ -256,7 +258,31 @@ async function uploadOneViaTus(row: UploadRow, token: string, cfg: UploadWorkerC
   });
 }
 
-/** Called strictly after command outbox is empty. Uploads up to 2 photos concurrently. */
+/** Stamp visit_id onto locally held survey photos and release them for immediate upload. */
+export async function releaseSurveyPhotos(
+  surveyId: string,
+  visitId: string | null
+): Promise<number> {
+  const db = getSyncDb();
+  const rows = await db.uploads.where('survey_id').equals(surveyId).toArray();
+  let updated = 0;
+  for (const row of rows) {
+    const patch: Partial<UploadRow> = {};
+    if (visitId && !row.visit_id) {
+      patch.visit_id = visitId;
+    }
+    if ((row.state === 'saved' || row.state === 'failed') && row.next_try_at > Date.now()) {
+      patch.next_try_at = 0;
+    }
+    if (Object.keys(patch).length > 0) {
+      await db.uploads.update(row.photo_id, patch);
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
+/** Called strictly after command outbox is empty. Uploads ready photos in concurrent batches until clear. */
 export async function drainPhotoUploads(opts?: {
   deviceId?: string | null;
   surveyCommandIdMap?: Map<string, string>;
@@ -268,62 +294,68 @@ export async function drainPhotoUploads(opts?: {
   const token = await workerConfig.getAccessToken();
   if (!token) return;
 
-  const pending = await db.uploads
-    .where('state')
-    .anyOf('saved', 'failed')
-    .filter((u) => u.next_try_at <= Date.now())
-    .limit(MAX_CONCURRENT_UPLOADS - activeUploads)
-    .toArray();
+  while (activeUploads < MAX_CONCURRENT_UPLOADS) {
+    const capacity = MAX_CONCURRENT_UPLOADS - activeUploads;
+    const now = Date.now();
+    const pending = await db.uploads
+      .where('state')
+      .anyOf('saved', 'failed')
+      .filter((u) => u.next_try_at <= now)
+      .limit(capacity)
+      .toArray();
 
-  const tasks = pending.map(async (row) => {
-    activeUploads += 1;
-    try {
-      await db.uploads.update(row.photo_id, { state: 'uploading' });
-      await uploadOneViaTus(row, token, workerConfig!);
+    if (pending.length === 0) break;
 
-      const surveyCmdId = opts?.surveyCommandIdMap?.get(row.survey_id);
-      const attachCmdId = await syncSend(
-        'photo.attach',
-        {
-          photo_id: row.photo_id,
-          survey_id: row.survey_id,
-          visit_id: row.visit_id,
-          slot_code: row.slot_code,
-          stage: row.stage ?? 'GATE_IN',
-          taken_place: row.taken_place ?? '',
-          storage_path: row.storage_path,
-          sha256: row.sha256,
-          bytes: row.bytes,
-          taken_at: row.taken_at,
-          source: row.source,
-        },
-        {
-          depotId: row.depot_id,
-          deviceId: opts?.deviceId ?? null,
-          dependsOn: surveyCmdId ? [surveyCmdId] : [],
-        }
-      );
+    const tasks = pending.map(async (row) => {
+      activeUploads += 1;
+      try {
+        await db.uploads.update(row.photo_id, { state: 'uploading' });
+        await uploadOneViaTus(row, token, workerConfig!);
 
-      await db.uploads.update(row.photo_id, {
-        state: 'uploaded',
-        bytes_sent: row.bytes,
-        attach_command_id: attachCmdId,
-        last_error: undefined,
-      });
-    } catch (err) {
-      const backoff = computeBackoffMs(row.attempts);
-      await db.uploads.update(row.photo_id, {
-        state: 'failed',
-        attempts: row.attempts + 1,
-        next_try_at: Date.now() + backoff,
-        last_error: err instanceof Error ? err.message : 'Photo upload failed — will retry',
-      });
-    } finally {
-      activeUploads -= 1;
-    }
-  });
+        const surveyCmdId = opts?.surveyCommandIdMap?.get(row.survey_id);
+        const attachCmdId = await syncSend(
+          'photo.attach',
+          {
+            photo_id: row.photo_id,
+            survey_id: row.survey_id,
+            visit_id: row.visit_id,
+            slot_code: row.slot_code,
+            stage: row.stage ?? 'GATE_IN',
+            taken_place: row.taken_place ?? '',
+            storage_path: row.storage_path,
+            sha256: row.sha256,
+            bytes: row.bytes,
+            taken_at: row.taken_at,
+            source: row.source,
+          },
+          {
+            depotId: row.depot_id,
+            deviceId: opts?.deviceId ?? null,
+            dependsOn: surveyCmdId ? [surveyCmdId] : [],
+          }
+        );
 
-  await Promise.all(tasks);
+        await db.uploads.update(row.photo_id, {
+          state: 'uploaded',
+          bytes_sent: row.bytes,
+          attach_command_id: attachCmdId,
+          last_error: undefined,
+        });
+      } catch (err) {
+        const backoff = computeBackoffMs(row.attempts);
+        await db.uploads.update(row.photo_id, {
+          state: 'failed',
+          attempts: row.attempts + 1,
+          next_try_at: Date.now() + backoff,
+          last_error: err instanceof Error ? err.message : 'Photo upload failed — will retry',
+        });
+      } finally {
+        activeUploads -= 1;
+      }
+    });
+
+    await Promise.all(tasks);
+  }
 }
 
 /** Delete local blob ONLY after server confirms both photo.attach applied AND SHA-256 verified_at. */

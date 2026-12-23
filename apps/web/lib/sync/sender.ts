@@ -9,7 +9,17 @@ import {
   type CommandResult,
   type OutboxRow,
   type SyncStatusSnapshot,
+  type UploadRow,
 } from './types';
+
+export type UploadQueueSummary = Omit<UploadRow, 'blob' | 'thumb'>;
+
+export interface SyncQueueDetails {
+  needsAttention: OutboxRow[];
+  pendingCommands: OutboxRow[];
+  pendingUploads: UploadQueueSummary[];
+  recentApplied: OutboxRow[];
+}
 
 const LOCK_NAME = 'eyp-outbox';
 const RPC_TIMEOUT_MS = 15_000;
@@ -278,6 +288,67 @@ export async function retryOutboxCommand(id: string): Promise<void> {
   void drain();
 }
 
+/** Remove a local rejected/needs_attention outbox item (never deletes server records). */
+export async function dismissOutboxCommand(id: string): Promise<void> {
+  const db = getSyncDb();
+  await db.outbox.delete(id);
+  await notifyStatus();
+}
+
+/** Reset a failed local photo upload so it retries on the next drain. */
+export async function retryFailedPhotoUpload(photoId: string): Promise<void> {
+  const db = getSyncDb();
+  await db.uploads.update(photoId, {
+    state: 'saved',
+    next_try_at: 0,
+    last_error: undefined,
+  });
+  await notifyStatus();
+  void drain();
+}
+
+/** Remove a failed/queued local photo upload from this device queue. */
+export async function dismissFailedPhotoUpload(photoId: string): Promise<void> {
+  const db = getSyncDb();
+  await db.uploads.delete(photoId);
+  await notifyStatus();
+}
+
+/** Lightweight snapshot of local outbox and photo upload queues for the notification modal. */
+export async function getSyncQueueDetails(): Promise<SyncQueueDetails> {
+  const db = getSyncDb();
+  const [needsAttentionRaw, pendingCommands, pendingUploadsRaw, appliedRaw] = await Promise.all([
+    db.outbox.where('state').anyOf('needs_attention', 'rejected').sortBy('device_seq'),
+    db.outbox.where('state').anyOf('queued', 'sending', 'retry').sortBy('device_seq'),
+    db.uploads.where('state').anyOf('saved', 'uploading', 'uploaded', 'failed').toArray(),
+    db.outbox.where('state').equals('applied').sortBy('device_seq'),
+  ]);
+
+  const pendingUploads: UploadQueueSummary[] = pendingUploadsRaw.map((row) => {
+    const rest: Record<string, unknown> = { ...row };
+    delete rest.blob;
+    delete rest.thumb;
+    return rest as UploadQueueSummary;
+  });
+
+  return {
+    needsAttention: needsAttentionRaw.reverse(),
+    pendingCommands,
+    pendingUploads: pendingUploads.sort((a, b) => b.taken_at.localeCompare(a.taken_at)),
+    recentApplied: appliedRaw.reverse().slice(0, 10),
+  };
+}
+
+/** Manual sync trigger: reconcile stuck photo rows, drain commands, then drain uploads. */
+export async function triggerManualSync(): Promise<void> {
+  await reconcileAppliedPhotoUploads();
+  await drain();
+  if (uploadDrainHook) {
+    await uploadDrainHook();
+  }
+  await notifyStatus();
+}
+
 export async function drain(): Promise<void> {
   if (!activeTransport || deviceRevoked) return;
   const transport = activeTransport;
@@ -393,6 +464,12 @@ export async function drain(): Promise<void> {
             result: data,
             last_error: undefined,
           });
+          if (head.type === 'photo.attach' && typeof head.payload.photo_id === 'string') {
+            await db.uploads.update(head.payload.photo_id, {
+              state: 'attached',
+              last_error: undefined,
+            });
+          }
           transport.onApplied?.(head, data);
           await notifyStatus();
           continue;
@@ -435,6 +512,19 @@ export async function drain(): Promise<void> {
           return;
         }
 
+        // If storage object wasn't ready yet or mismatched, re-queue the local photo upload.
+        if (
+          head.type === 'photo.attach' &&
+          (data.code === 'OBJECT_MISSING' || data.code === 'SIZE_MISMATCH') &&
+          typeof head.payload.photo_id === 'string'
+        ) {
+          await db.uploads.update(head.payload.photo_id, {
+            state: 'failed',
+            next_try_at: Date.now() + 5_000,
+            last_error: data.message ?? data.code,
+          });
+        }
+
         // Business refusal: stop retrying, move to Needs Attention, let unrelated commands proceed.
         await db.outbox.update(head.id, {
           state: 'needs_attention',
@@ -458,6 +548,22 @@ export async function drain(): Promise<void> {
       }
     }
   });
+}
+
+/** Reconcile any upload rows stuck in 'uploaded' whose photo.attach command already applied. */
+async function reconcileAppliedPhotoUploads(): Promise<void> {
+  const db = getSyncDb();
+  const stuck = await db.uploads.where('state').equals('uploaded').toArray();
+  for (const row of stuck) {
+    if (!row.attach_command_id) continue;
+    const cmd = await db.outbox.get(row.attach_command_id);
+    if (cmd?.state === 'applied') {
+      await db.uploads.update(row.photo_id, {
+        state: 'attached',
+        last_error: undefined,
+      });
+    }
+  }
 }
 
 const IDLE_HEALTH_PROBE_MS = 60_000;
@@ -512,6 +618,7 @@ export function startSyncLifecycle(): () => void {
     probeAndDrain(false);
   }, 15_000);
 
+  void reconcileAppliedPhotoUploads().then(() => notifyStatus());
   void drain();
 
   return () => {

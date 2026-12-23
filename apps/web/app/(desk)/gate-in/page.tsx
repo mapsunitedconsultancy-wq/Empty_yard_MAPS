@@ -25,7 +25,7 @@ import {
 } from '@/lib/data';
 import { formatContainerNo, normalizeTruckNo, validateIsoContainer } from '@/lib/domain/iso6346';
 import { suggestNextSlotTier } from '@/lib/domain/yard';
-import { captureAndStorePhoto, drainPhotoUploads, getSyncDb, syncSend, type OutboxRow } from '@/lib/sync';
+import { captureAndStorePhoto, drain, drainPhotoUploads, getSyncDb, releaseSurveyPhotos, syncSend, type OutboxRow } from '@/lib/sync';
 
 async function waitForOutboxResult(id: string, timeoutMs = 6_000): Promise<OutboxRow | null> {
   const deadline = Date.now() + timeoutMs;
@@ -240,6 +240,7 @@ function GateInContent() {
         userName: userEmail ?? 'Desk Clerk',
         stage: 'GATE_IN',
         source: input.source,
+        holdUntilSubmit: !visitId,
       });
 
       const db = getSyncDb();
@@ -278,7 +279,9 @@ function GateInContent() {
           ];
         });
       }
-      void drainPhotoUploads();
+      if (visitId) {
+        void drainPhotoUploads();
+      }
     } catch (err) {
       setPhotoErr(err instanceof Error ? err.message : 'Could not save photo.');
     }
@@ -372,7 +375,10 @@ function GateInContent() {
       }
     );
 
+    await releaseSurveyPhotos(surveyId, activeVisitId || null);
+
     if (!activeVisitId) {
+      void drain();
       setStatusMsg(
         'Saved offline on this device — arrival and survey queued (auto-links on reconnect). Complete slot assignment once the arrival syncs.'
       );
@@ -406,6 +412,7 @@ function GateInContent() {
       );
     }
 
+    void drain();
     setCompletedVisitId(activeVisitId);
     setStatusMsg(
       'Saved on this device — arrival, survey, slot reservation, and Gate In queued in order. Printing is always optional and separate.'

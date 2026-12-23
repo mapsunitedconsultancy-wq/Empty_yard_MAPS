@@ -2,16 +2,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   allocateOfflineDocNo,
   computeBackoffMs,
+  dismissOutboxCommand,
   drain,
   getClockOffsetMs,
   getSyncDb,
+  getSyncQueueDetails,
   getSyncStatus,
   isCurrentlyOnline,
   isDeviceRevoked,
   probeServerHealth,
   registerSyncTransport,
+  releaseSurveyPhotos,
   resetSenderStateForTests,
   resetSyncDbForTests,
+  retryFailedPhotoUpload,
   subscribeDepot,
   syncSend,
   type CommandEnvelope,
@@ -141,6 +145,115 @@ describe('sync outbox & single-sender drain', () => {
     expect(computeBackoffMs(0, () => 0.5)).toBe(1_000);
     expect(computeBackoffMs(3, () => 0.5)).toBe(8_000);
     expect(computeBackoffMs(20, () => 0.5)).toBe(300_000);
+  });
+
+  it('releases held survey photos with visit_id and marks upload attached when photo.attach applies', async () => {
+    const db = getSyncDb();
+    const photoId = 'p-1';
+    await db.uploads.put({
+      photo_id: photoId,
+      depot_id: 'd-1',
+      survey_id: 's-1',
+      visit_id: null,
+      slot_code: 'FRONT',
+      stage: 'GATE_IN',
+      source: 'phone',
+      blob: new Blob(['img'], { type: 'image/jpeg' }),
+      thumb: new Blob(['th'], { type: 'image/jpeg' }),
+      sha256: 'abc',
+      bytes: 3,
+      taken_at: new Date().toISOString(),
+      storage_path: 'd-1/2026/12/s-1/front-p-1.jpg',
+      bytes_sent: 0,
+      attempts: 0,
+      next_try_at: Number.MAX_SAFE_INTEGER,
+      state: 'saved',
+    });
+
+    const released = await releaseSurveyPhotos('s-1', 'v-1');
+    expect(released).toBe(1);
+    const afterRelease = await db.uploads.get(photoId);
+    expect(afterRelease?.visit_id).toBe('v-1');
+    expect(afterRelease?.next_try_at).toBe(0);
+
+    await db.uploads.update(photoId, { state: 'uploaded', bytes_sent: 3 });
+    registerSyncTransport({
+      submitCommand: async () => ({
+        data: { status: 'applied', event_seq: 9 },
+        error: null,
+      }),
+      refreshSession: async () => true,
+    });
+
+    await syncSend(
+      'photo.attach',
+      { photo_id: photoId, survey_id: 's-1', visit_id: 'v-1', slot_code: 'FRONT', storage_path: 'd-1/2026/12/s-1/front-p-1.jpg' },
+      { depotId: 'd-1' }
+    );
+    await drain();
+
+    const afterAttach = await db.uploads.get(photoId);
+    expect(afterAttach?.state).toBe('attached');
+    const status = await getSyncStatus();
+    expect(status.uploadsWaitingCount).toBe(0);
+  });
+
+  it('lists needs-attention details, dismisses outbox rows, and retries failed uploads', async () => {
+    registerSyncTransport({
+      submitCommand: async () => ({
+        data: { status: 'rejected', code: 'NOT_ALLOWED', message: 'Role lacks permission' },
+        error: null,
+      }),
+      refreshSession: async () => true,
+    });
+
+    const badId = await syncSend(
+      'gate.in_complete',
+      { container_no: 'MSKU9070323', slot_code: 'A-01-01', tier: 1 },
+      { depotId: 'd-1' }
+    );
+    await drain();
+
+    const db = getSyncDb();
+    await db.uploads.put({
+      photo_id: 'p-fail',
+      depot_id: 'd-1',
+      survey_id: 's-fail',
+      visit_id: 'v-1',
+      slot_code: 'REAR',
+      stage: 'GATE_IN',
+      source: 'phone',
+      blob: new Blob(['img'], { type: 'image/jpeg' }),
+      thumb: new Blob(['th'], { type: 'image/jpeg' }),
+      sha256: 'def',
+      bytes: 3,
+      taken_at: new Date().toISOString(),
+      storage_path: 'd-1/2026/12/s-fail/rear-p-fail.jpg',
+      bytes_sent: 0,
+      attempts: 2,
+      next_try_at: Date.now() + 60_000,
+      state: 'failed',
+      last_error: 'Temporary network drop',
+    });
+
+    const details = await getSyncQueueDetails();
+    expect(details.needsAttention).toHaveLength(1);
+    expect(details.needsAttention[0]?.id).toBe(badId);
+    expect(details.needsAttention[0]?.result?.code).toBe('NOT_ALLOWED');
+    expect(details.needsAttention[0]?.last_error).toBe('Role lacks permission');
+    expect(details.pendingUploads).toHaveLength(1);
+    expect(details.pendingUploads[0]?.photo_id).toBe('p-fail');
+
+    await dismissOutboxCommand(badId);
+    expect((await getSyncStatus()).needsAttentionCount).toBe(0);
+
+    // Clear active transport so retryFailedPhotoUpload's background drain() does not outlive the test.
+    resetSenderStateForTests();
+    await retryFailedPhotoUpload('p-fail');
+    const retried = await db.uploads.get('p-fail');
+    expect(retried?.state).toBe('saved');
+    expect(retried?.next_try_at).toBe(0);
+    expect(retried?.last_error).toBeUndefined();
   });
 });
 

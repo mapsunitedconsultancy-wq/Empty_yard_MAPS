@@ -20,15 +20,68 @@ import {
 } from './parts';
 import type { GateDocPdfData } from './types';
 
+const PHOTO_SLOT_ALIASES: Record<string, string> = {
+  FRONT: 'FRONT',
+  FRONT_NO: 'FRONT',
+  FRONT_CSC: 'FRONT',
+  FRONT_BULKHEAD: 'FRONT',
+  REAR: 'REAR',
+  BACK: 'REAR',
+  DOORS: 'REAR',
+  REAR_DOORS: 'REAR',
+  LEFT: 'LEFT',
+  LEFT_SIDE: 'LEFT',
+  RIGHT: 'RIGHT',
+  RIGHT_SIDE: 'RIGHT',
+  ROOF: 'ROOF',
+  ROOF_TOP: 'ROOF',
+  SEAL: 'SEAL',
+  DOOR_CLOSED: 'SEAL',
+  SEAL_AREA: 'SEAL',
+  DOOR_SEAL: 'SEAL',
+  INTERIOR: 'INTERIOR',
+  INSIDE: 'INTERIOR',
+  DOORS_OPEN: 'INTERIOR',
+  FLOOR: 'FLOOR',
+  CSC: 'FLOOR',
+  FLOOR_CLOSEUP: 'FLOOR',
+  UNDERSIDE: 'FLOOR',
+};
+
+function normalizePhotoAngle(slotCode: string): string {
+  const key = slotCode.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  return PHOTO_SLOT_ALIASES[key] ?? key;
+}
+
 export function SurveyReportDocument({ data }: { data: GateDocPdfData }) {
   ensurePdfFonts();
   const srvNo = data.surveyNumber ?? 'SRV-DRAFT';
   const qr = buildSignedQrCode(srvNo);
   const slot = formatSlotWithLongForm(data.slotCode, data.tier);
+  const usedIdx = new Set<number>();
   const orderedPhotos = FIXED_PHOTO_ANGLES.map((angle) => {
-    const matched = data.photos.find((p) => p.slotCode.toUpperCase() === angle.code);
-    return { ...angle, url: matched?.url ?? null, isSample: matched?.isSample ?? false };
+    const idx = data.photos.findIndex(
+      (p, i) => !usedIdx.has(i) && normalizePhotoAngle(p.slotCode) === angle.code
+    );
+    if (idx >= 0) {
+      usedIdx.add(idx);
+      const matched = data.photos[idx]!;
+      return { ...angle, url: matched.url ?? null, isSample: matched.isSample ?? false };
+    }
+    return { ...angle, url: null as string | null, isSample: false };
   });
+
+  // Fallback: place any remaining photos with custom slot codes into unused angle boxes so none are hidden.
+  const leftovers = data.photos.filter((_, i) => !usedIdx.has(i));
+  for (const extra of leftovers) {
+    const emptyIdx = orderedPhotos.findIndex((p) => !p.url);
+    if (emptyIdx < 0) break;
+    orderedPhotos[emptyIdx] = {
+      ...orderedPhotos[emptyIdx]!,
+      url: extra.url ?? null,
+      isSample: extra.isSample ?? false,
+    };
+  }
 
   return (
     <Document title={`Survey Report ${srvNo}`}>

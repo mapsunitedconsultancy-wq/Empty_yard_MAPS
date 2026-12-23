@@ -106,6 +106,7 @@ export default function SurveysPage() {
                   <th className="px-3 py-2 font-semibold">Condition</th>
                   <th className="px-3 py-2 font-semibold">Photos</th>
                   <th className="px-3 py-2 font-semibold">Occurred (IST)</th>
+                  <th className="px-3 py-2 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -149,6 +150,16 @@ export default function SurveysPage() {
                       </td>
                       <td className="font-mono-code px-3 py-2 text-slate-500">
                         {formatIstDateTime(s.occurred_at)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <a
+                          href={`/api/docs/survey/${encodeURIComponent(s.id)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        >
+                          Report PDF
+                        </a>
                       </td>
                     </tr>
                   );

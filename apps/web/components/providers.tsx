@@ -197,6 +197,10 @@ function SessionSyncInner({
           void queryClient.invalidateQueries({ queryKey: ['dashboard-details', activeDepotId] });
           void queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] });
           void queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['pending-photos', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['photo-archive', activeDepotId] });
+          void queryClient.invalidateQueries({ queryKey: ['container-detail', activeDepotId] });
         }
       },
     });

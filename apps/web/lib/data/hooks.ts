@@ -522,8 +522,30 @@ export function useContainerDetail(depotId: string | null, rawContainerNo: strin
           .eq('visit_id', currentVisit.id),
       ]);
 
+      // Merge any current photos linked by survey owner_id (even before visit_id backfill).
+      const surveyIds = (svRes.data ?? []).map((s) => String(s.id)).filter(Boolean);
+      type DetailPhotoRow = NonNullable<typeof phRes.data>[number];
+      const photoMap = new Map<string, DetailPhotoRow>();
+      for (const ph of phRes.data ?? []) {
+        photoMap.set(String(ph.id), ph);
+      }
+      if (surveyIds.length > 0) {
+        const { data: extraPhotos } = await supabase
+          .from('photos')
+          .select('id, slot_code, stage, storage_path, taken_at, source, is_current, verified_at, bytes')
+          .in('owner_id', surveyIds)
+          .eq('is_current', true)
+          .order('taken_at', { ascending: true });
+        for (const ph of extraPhotos ?? []) {
+          const key = String(ph.id);
+          if (!photoMap.has(key)) {
+            photoMap.set(key, ph);
+          }
+        }
+      }
+
       // Sign private bucket photo URLs (1h TTL) — never public URLs.
-      const photoRows = phRes.data ?? [];
+      const photoRows = Array.from(photoMap.values());
       const signedPhotos = await Promise.all(
         photoRows.map(async (ph) => {
           const { data } = await supabase.storage
