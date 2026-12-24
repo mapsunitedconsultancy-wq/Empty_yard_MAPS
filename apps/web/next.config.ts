@@ -5,7 +5,7 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   compress: true,
   typedRoutes: false,
-  serverExternalPackages: ['@react-pdf/renderer'],
+  serverExternalPackages: ['@react-pdf/renderer', 'pdfkit', 'fontkit'],
   compiler: {
     removeConsole: process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn'] } : false,
   },
@@ -19,7 +19,13 @@ const nextConfig: NextConfig = {
     ],
   },
   outputFileTracingIncludes: {
-    '/api/docs/**': ['./lib/pdf/fonts/**/*'],
+    '/api/docs/**': [
+      './lib/pdf/fonts/**/*',
+      './node_modules/pdfkit/js/standard-fonts/**/*',
+      './node_modules/.pnpm/pdfkit@*/node_modules/pdfkit/js/standard-fonts/**/*',
+      '../../node_modules/pdfkit/js/standard-fonts/**/*',
+      '../../node_modules/.pnpm/pdfkit@*/node_modules/pdfkit/js/standard-fonts/**/*',
+    ],
   },
   images: {
     unoptimized: true,
