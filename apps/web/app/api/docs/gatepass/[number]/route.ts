@@ -19,19 +19,30 @@ export async function GET(
   const sp = request.nextUrl.searchParams;
   const reprint = sp.get('reprint') === '1';
 
-  const data = await loadGateDocPdfData('gatepass', decoded, auth.email, reprint);
-  if (!data) {
-    return NextResponse.json({ error: 'Gate Pass not found' }, { status: 404 });
+  try {
+    const data = await loadGateDocPdfData('gatepass', decoded, auth.email, reprint);
+    if (!data) {
+      return NextResponse.json({ error: 'Gate Pass not found' }, { status: 404 });
+    }
+
+    const copiesParam = sp.get('copies');
+    const copies =
+      copiesParam === 'two_per_a4' || copiesParam === 'driver_only'
+        ? copiesParam
+        : data.header.gatePassCopies;
+
+    return await pdfResponse(
+      React.createElement(GatePassDocument, { data, copies }),
+      `GatePass-${decoded}.pdf`
+    );
+  } catch (err) {
+    console.error('[api/docs/gatepass] Failed to generate PDF:', err);
+    return NextResponse.json(
+      {
+        error: 'Could not generate Gate Pass PDF',
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      { status: 500 }
+    );
   }
-
-  const copiesParam = sp.get('copies');
-  const copies =
-    copiesParam === 'two_per_a4' || copiesParam === 'driver_only'
-      ? copiesParam
-      : data.header.gatePassCopies;
-
-  return pdfResponse(
-    React.createElement(GatePassDocument, { data, copies }),
-    `GatePass-${decoded}.pdf`
-  );
 }

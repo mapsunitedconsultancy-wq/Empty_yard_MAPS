@@ -22,7 +22,23 @@ import {
 } from '@/lib/data';
 import { formatContainerNo, normalizeTruckNo } from '@/lib/domain/iso6346';
 import { amountInWordsPaise, formatInrFromPaise } from '@/lib/domain/money';
-import { syncSend } from '@/lib/sync';
+import { drain, getSyncDb, syncSend, type OutboxRow } from '@/lib/sync';
+
+async function waitForOutboxResult(id: string, timeoutMs = 6_000): Promise<OutboxRow | null> {
+  const deadline = Date.now() + timeoutMs;
+  const db = getSyncDb();
+  while (Date.now() < deadline) {
+    const row = await db.outbox.get(id);
+    if (
+      row &&
+      (row.state === 'applied' || row.state === 'needs_attention' || row.state === 'rejected')
+    ) {
+      return row;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return (await db.outbox.get(id)) ?? null;
+}
 
 const STEPS = [
   '1. Release Order',
@@ -56,6 +72,8 @@ export default function GateOutPage() {
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [released, setReleased] = useState(false);
+  const [completedGatePassNo, setCompletedGatePassNo] = useState<string | null>(null);
+  const [completedEirNo, setCompletedEirNo] = useState<string | null>(null);
 
   const chargesQuery = useVisitCharges(visitId || null);
   const orders = useMemo(() => roQuery.data ?? [], [roQuery.data]);
@@ -119,7 +137,9 @@ export default function GateOutPage() {
 
   async function handleRelease() {
     if (!activeDepotId || !visitId) return;
-    await syncSend(
+    setCompletedGatePassNo(null);
+    setCompletedEirNo(null);
+    const outCmdId = await syncSend(
       'gate.out_complete',
       {
         visit_id: visitId,
@@ -133,8 +153,22 @@ export default function GateOutPage() {
       },
       { depotId: activeDepotId }
     );
+    void drain();
+    const outRow = await waitForOutboxResult(outCmdId, 6_000);
+    if (outRow?.state === 'needs_attention' || outRow?.state === 'rejected') {
+      setStatusMsg(outRow.last_error ?? 'Gate Out could not be completed by the server.');
+      return;
+    }
+    if (outRow?.state === 'applied') {
+      if (typeof outRow.result?.gate_pass_no === 'string') {
+        setCompletedGatePassNo(outRow.result.gate_pass_no);
+      }
+      if (typeof outRow.result?.eir_no === 'string') {
+        setCompletedEirNo(outRow.result.eir_no);
+      }
+    }
     setReleased(true);
-    setStatusMsg('Gate Out saved on this device — syncing closure, storage accrual & Photo ZIP job.');
+    setStatusMsg('Gate Out saved — Gate Pass and EIR issued separately. Storage accrual & Photo ZIP queued.');
   }
 
   if (roQuery.isLoading || stockQuery.isLoading) return <PageSkeleton title="Gate Out" />;
@@ -364,18 +398,40 @@ export default function GateOutPage() {
 
                 {released && (
                   <div className="flex flex-wrap gap-2">
-                    <Link
-                      href="/documents"
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-white px-3 py-1.5 text-xs font-medium text-[#0A1628] hover:border-[#E88B2A]"
-                    >
-                      <Printer className="h-3.5 w-3.5 text-[#E88B2A]" /> Gate Pass (Documents)
-                    </Link>
-                    <Link
-                      href="/documents"
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-white px-3 py-1.5 text-xs font-medium text-[#0A1628] hover:border-[#E88B2A]"
-                    >
-                      <Printer className="h-3.5 w-3.5 text-teal-600" /> EIR (Documents)
-                    </Link>
+                    {completedGatePassNo ? (
+                      <a
+                        href={`/api/docs/gatepass/${encodeURIComponent(completedGatePassNo)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-white px-3 py-1.5 text-xs font-medium text-[#0A1628] hover:border-[#E88B2A]"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-[#E88B2A]" /> Gate Pass (PDF)
+                      </a>
+                    ) : (
+                      <Link
+                        href="/documents"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-white px-3 py-1.5 text-xs font-medium text-[#0A1628] hover:border-[#E88B2A]"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-[#E88B2A]" /> Gate Pass (Documents)
+                      </Link>
+                    )}
+                    {completedEirNo ? (
+                      <a
+                        href={`/api/docs/eir/${encodeURIComponent(completedEirNo)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-white px-3 py-1.5 text-xs font-medium text-[#0A1628] hover:border-[#E88B2A]"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-teal-600" /> EIR (PDF)
+                      </a>
+                    ) : (
+                      <Link
+                        href="/documents"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-white px-3 py-1.5 text-xs font-medium text-[#0A1628] hover:border-[#E88B2A]"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-teal-600" /> EIR (Documents)
+                      </Link>
+                    )}
                     {visitId && (
                       <a
                         href={`/api/docs/charges-statement/${visitId}`}

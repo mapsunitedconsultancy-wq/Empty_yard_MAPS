@@ -386,7 +386,29 @@ export default function ContainerDetailPage({
                       {tx.eir_no ? ` · EIR: ${String(tx.eir_no)}` : ''}
                     </div>
                   </div>
-                  <span className="font-mono-code text-slate-500">{formatIstDateTime(tx.occurred_at as string)}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {tx.gate_pass_no ? (
+                      <a
+                        href={`/api/docs/gatepass/${encodeURIComponent(String(tx.gate_pass_no))}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        Gate Pass PDF
+                      </a>
+                    ) : null}
+                    {tx.eir_no ? (
+                      <a
+                        href={`/api/docs/eir/${encodeURIComponent(String(tx.eir_no))}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        EIR PDF
+                      </a>
+                    ) : null}
+                    <span className="font-mono-code text-slate-500">{formatIstDateTime(tx.occurred_at as string)}</span>
+                  </div>
                 </div>
               ))}
             </div>

@@ -9,7 +9,6 @@ import {
   ChargeLine,
   COLORS,
   DamageDiagram6View,
-  FIXED_PHOTO_ANGLES,
   Footer,
   HeaderStrip,
   InfoTable,
@@ -21,6 +20,7 @@ import {
   formatContainerDisplay,
   formatSlotWithLongForm,
   mm,
+  orderPhotosForFixedAngles,
   safeText,
 } from './parts';
 import type { GateDocPdfData } from './types';
@@ -62,20 +62,9 @@ export function EirDocument({ data }: { data: GateDocPdfData }) {
   const eirNo = data.eirNo ?? `EIR-${isOut ? 'OUT' : 'IN'}-DRAFT`;
   const qrValue = data.qrShortCode ?? buildSignedQrCode(eirNo);
   const slot = formatSlotWithLongForm(data.slotCode, data.tier);
-  const needsPage2 = data.damages.length > 6 || data.photos.length > 8;
+  const { ordered: orderedPhotos, extras: extraPhotos } = orderPhotosForFixedAngles(data.photos);
+  const needsPage2 = data.damages.length > 6 || extraPhotos.length > 0;
   const page1Damages = data.damages.slice(0, 6);
-
-  const orderedPhotos = FIXED_PHOTO_ANGLES.map((angle) => {
-    const matched = data.photos.find((p) => p.slotCode.toUpperCase() === angle.code);
-    return {
-      code: angle.code,
-      label: angle.label,
-      url: matched?.url ?? null,
-      isSample: matched?.isSample ?? false,
-    };
-  });
-
-  const extraPhotos = data.photos.slice(8);
   const extraDamages = data.damages.slice(6);
 
   return (

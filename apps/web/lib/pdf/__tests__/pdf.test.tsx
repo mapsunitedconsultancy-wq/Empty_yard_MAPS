@@ -28,6 +28,7 @@ import type {
   ReleaseOrderPdfData,
   TaxInvoicePdfData,
 } from '../types';
+import { bufferToSafePdfImageDataUrl } from '../data';
 import { computeLineTaxablePaise } from '@/lib/domain/money';
 
 const SAMPLE_HEADER: DepotPrintHeader = {
@@ -356,5 +357,55 @@ describe('PDF Print Engine (mm-exact A4 templates)', () => {
     };
     const roBuf = await renderToBuffer(<ReleaseOrderDocument data={roData} />);
     expect(roBuf.subarray(0, 5).toString()).toBe('%PDF-');
+  });
+
+  it('validates PDF photo bytes strictly by JPEG/PNG magic headers', () => {
+    const validPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    expect(bufferToSafePdfImageDataUrl(validPng)).toMatch(/^data:image\/png;base64,/);
+
+    const fakeJpeg = Buffer.alloc(64);
+    fakeJpeg[0] = 0xff;
+    fakeJpeg[1] = 0xd8;
+    expect(bufferToSafePdfImageDataUrl(fakeJpeg)).toMatch(/^data:image\/jpeg;base64,/);
+
+    const webpLike = Buffer.from('RIFF0000WEBPVP8 00000000000000000000000000000000');
+    expect(bufferToSafePdfImageDataUrl(webpLike)).toBeNull();
+    expect(bufferToSafePdfImageDataUrl(Buffer.from('not an image'))).toBeNull();
+    expect(bufferToSafePdfImageDataUrl(Buffer.alloc(0))).toBeNull();
+  });
+
+  it('renders Survey Report with real embedded PNG photos across alias slot codes', async () => {
+    const pngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const aliasCodes = [
+      'front_no',
+      'back',
+      'left_side',
+      'right_side',
+      'roof_top',
+      'door_closed',
+      'inside',
+      'csc_plate',
+    ];
+    const srvWithPhotos: GateDocPdfData = {
+      ...SAMPLE_GATE_DOC,
+      photos: aliasCodes.map((code) => ({
+        slotCode: code,
+        label: code,
+        url: pngDataUrl,
+        isSample: false,
+      })),
+    };
+
+    const buf = await renderToBuffer(<SurveyReportDocument data={srvWithPhotos} />);
+    expect(buf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(countPdfPages(buf)).toBeGreaterThanOrEqual(1);
+
+    const eirBuf = await renderToBuffer(<EirDocument data={srvWithPhotos} />);
+    expect(eirBuf.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(countPdfPages(eirBuf)).toBe(1);
   });
 });

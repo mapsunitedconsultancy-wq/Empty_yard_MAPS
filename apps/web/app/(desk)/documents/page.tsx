@@ -91,7 +91,10 @@ export default function DocumentsPage() {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {rows.map((d) => {
-                  const isGatePass = d.doc_type.startsWith('GATE_PASS');
+                  const isGatePass =
+                    d.doc_type === 'GP_IN' ||
+                    d.doc_type === 'GP_OUT' ||
+                    d.doc_type.startsWith('GATE_PASS');
                   return (
                     <tr key={d.id}>
                       <td className="font-mono-code px-3 py-2 font-semibold">{d.number}</td>

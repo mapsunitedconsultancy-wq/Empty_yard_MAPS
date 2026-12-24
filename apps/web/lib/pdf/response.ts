@@ -14,10 +14,39 @@ export async function requirePdfUser(): Promise<{ email: string } | NextResponse
 
 export async function pdfResponse(
   doc: React.ReactElement<unknown>,
-  filename: string
+  filename: string,
+  opts?: { fallbackDoc?: () => React.ReactElement<unknown> }
 ): Promise<NextResponse> {
   const safeName = filename.replace(/[^A-Za-z0-9._-]/g, '_');
-  const buffer = await renderToBuffer(doc as React.ReactElement<DocumentProps>);
+  let buffer: Buffer;
+  try {
+    buffer = await renderToBuffer(doc as React.ReactElement<DocumentProps>);
+  } catch (err) {
+    if (opts?.fallbackDoc) {
+      console.error('[pdfResponse] Primary render failed, retrying fallback:', err);
+      try {
+        buffer = await renderToBuffer(opts.fallbackDoc() as React.ReactElement<DocumentProps>);
+      } catch (fallbackErr) {
+        console.error('[pdfResponse] Fallback PDF render failed:', fallbackErr);
+        return NextResponse.json(
+          {
+            error: 'PDF rendering failed',
+            detail: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+          },
+          { status: 500 }
+        );
+      }
+    } else {
+      console.error('[pdfResponse] PDF render failed:', err);
+      return NextResponse.json(
+        {
+          error: 'PDF rendering failed',
+          detail: err instanceof Error ? err.message : String(err),
+        },
+        { status: 500 }
+      );
+    }
+  }
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
     headers: {

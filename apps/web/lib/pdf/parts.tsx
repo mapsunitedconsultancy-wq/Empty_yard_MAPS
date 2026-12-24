@@ -19,7 +19,7 @@ import { encodeCode128B, getCode128Bars } from '@/lib/domain/barcode';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
 import { amountInWordsPaise, formatInrFromPaise } from '@/lib/domain/money';
-import type { DepotPrintHeader, GateDocDamagePoint } from './types';
+import type { DepotPrintHeader, GateDocDamagePoint, GateDocPhotoItem } from './types';
 
 export const MM_TO_PT = 72 / 25.4;
 export const mm = (n: number): number => n * MM_TO_PT;
@@ -56,23 +56,106 @@ export const FIXED_PHOTO_ANGLES: ReadonlyArray<{ code: string; label: string }> 
   { code: 'FLOOR', label: '8. Floor / Underside' },
 ];
 
+const PHOTO_SLOT_ALIASES: Record<string, string> = {
+  FRONT: 'FRONT',
+  FRONT_NO: 'FRONT',
+  FRONT_CSC: 'FRONT',
+  FRONT_BULKHEAD: 'FRONT',
+  REAR: 'REAR',
+  BACK: 'REAR',
+  DOORS: 'REAR',
+  REAR_DOORS: 'REAR',
+  LEFT: 'LEFT',
+  LEFT_SIDE: 'LEFT',
+  RIGHT: 'RIGHT',
+  RIGHT_SIDE: 'RIGHT',
+  ROOF: 'ROOF',
+  ROOF_TOP: 'ROOF',
+  SEAL: 'SEAL',
+  DOOR_CLOSED: 'SEAL',
+  SEAL_AREA: 'SEAL',
+  DOOR_SEAL: 'SEAL',
+  INTERIOR: 'INTERIOR',
+  INSIDE: 'INTERIOR',
+  DOORS_OPEN: 'INTERIOR',
+  FLOOR: 'FLOOR',
+  CSC: 'FLOOR',
+  FLOOR_CLOSEUP: 'FLOOR',
+  UNDERSIDE: 'FLOOR',
+};
+
+function normalizePhotoAngle(slotCode: string): string {
+  const key = slotCode.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  return PHOTO_SLOT_ALIASES[key] ?? key;
+}
+
+/**
+ * Match survey photos against the 8 fixed EIR/Survey angle slots using aliases.
+ * Any unmatched photos fill remaining empty angle boxes first; overflow beyond 8 goes to extras.
+ */
+export function orderPhotosForFixedAngles(photos: GateDocPhotoItem[]): {
+  ordered: Array<{ code: string; label: string; url: string | null; isSample: boolean }>;
+  extras: GateDocPhotoItem[];
+} {
+  const usedIdx = new Set<number>();
+  const ordered = FIXED_PHOTO_ANGLES.map((angle) => {
+    const idx = photos.findIndex(
+      (p, i) => !usedIdx.has(i) && normalizePhotoAngle(p.slotCode) === angle.code
+    );
+    if (idx >= 0) {
+      usedIdx.add(idx);
+      const matched = photos[idx]!;
+      return { ...angle, url: matched.url ?? null, isSample: matched.isSample ?? false };
+    }
+    return { ...angle, url: null as string | null, isSample: false };
+  });
+
+  const extras: GateDocPhotoItem[] = [];
+  for (let i = 0; i < photos.length; i += 1) {
+    if (usedIdx.has(i)) continue;
+    const leftover = photos[i]!;
+    const emptyIdx = ordered.findIndex((p) => !p.url);
+    if (emptyIdx >= 0) {
+      ordered[emptyIdx] = {
+        ...ordered[emptyIdx]!,
+        url: leftover.url ?? null,
+        isSample: leftover.isSample ?? false,
+      };
+    } else {
+      extras.push(leftover);
+    }
+  }
+
+  return { ordered, extras };
+}
+
 let fontsRegistered = false;
 
-function resolveFontDir(): string {
-  const candidates = [
+function resolveFontDir(): string | null {
+  const candidates: string[] = [
     path.join(process.cwd(), 'lib', 'pdf', 'fonts'),
     path.join(process.cwd(), 'apps', 'web', 'lib', 'pdf', 'fonts'),
-    path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'fonts'),
+    path.join(process.cwd(), '.next', 'server', 'lib', 'pdf', 'fonts'),
   ];
+  try {
+    const moduleDir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+    candidates.push(path.resolve(moduleDir, 'fonts'));
+  } catch {
+    // Ignore non-file URL environments in bundled runtimes.
+  }
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, 'Inter-Regular.ttf'))) return dir;
   }
-  return candidates[0]!;
+  return null;
 }
 
 export function ensurePdfFonts(): void {
   if (fontsRegistered) return;
   const dir = resolveFontDir();
+  if (!dir) {
+    console.error('[pdf/parts] Bundled PDF fonts not found in any expected path; using fallback fonts.');
+    return;
+  }
   Font.register({
     family: 'Inter',
     fonts: [

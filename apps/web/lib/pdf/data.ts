@@ -21,7 +21,9 @@ async function loadDepotHeader(depotId: string, userEmail: string): Promise<Depo
     .select('id, code, name, address, gstin, state_code, published_app_url, settings, company_id')
     .eq('id', depotId)
     .single();
-  if (dErr || !depot) throw new Error('Depot not found or unauthorized');
+  if (dErr || !depot) {
+    throw new Error(`Depot not found or unauthorized${dErr?.message ? `: ${dErr.message}` : ''}`);
+  }
 
   const { data: company } = await supabase
     .from('companies')
@@ -52,6 +54,33 @@ async function loadDepotHeader(depotId: string, userEmail: string): Promise<Depo
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_PDF_IMAGE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Convert downloaded image bytes into a @react-pdf/image-safe data URI by checking
+ * magic bytes only (never trusting blob.type, which may be application/octet-stream).
+ */
+export function bufferToSafePdfImageDataUrl(buf: Buffer): string | null {
+  if (!buf || buf.length < 32 || buf.length > MAX_PDF_IMAGE_BYTES) return null;
+  // JPEG magic: FF D8
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    return `data:image/jpeg;base64,${buf.toString('base64')}`;
+  }
+  // PNG magic: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return `data:image/png;base64,${buf.toString('base64')}`;
+  }
+  return null;
+}
 
 export async function loadGateDocPdfData(
   kind: 'gatepass' | 'eir' | 'survey',
@@ -278,8 +307,7 @@ export async function loadGateDocPdfData(
           .download(storagePath);
         if (!dlErr && blob) {
           const buf = Buffer.from(await blob.arrayBuffer());
-          const mime = blob.type || (storagePath.endsWith('.png') ? 'image/png' : 'image/jpeg');
-          dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+          dataUrl = bufferToSafePdfImageDataUrl(buf);
         }
       } catch {
         dataUrl = null;

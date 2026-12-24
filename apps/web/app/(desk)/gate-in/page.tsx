@@ -111,6 +111,8 @@ function GateInContent() {
   const [paymentRef, setPaymentRef] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [completedVisitId, setCompletedVisitId] = useState<string | null>(null);
+  const [completedGatePassNo, setCompletedGatePassNo] = useState<string | null>(null);
+  const [completedEirNo, setCompletedEirNo] = useState<string | null>(null);
 
   const iso = validateIsoContainer(containerNo);
   const masters = mastersQuery.data;
@@ -306,6 +308,8 @@ function GateInContent() {
   async function handleCompleteGateIn() {
     if (!activeDepotId) return;
     setStatusMsg(null);
+    setCompletedGatePassNo(null);
+    setCompletedEirNo(null);
     if (!iso.valid) {
       setStep(0);
       setStatusMsg(`Cannot save: ${iso.message}`);
@@ -398,7 +402,7 @@ function GateInContent() {
         { depotId: activeDepotId, dependsOn: [surveyCmdId] }
       );
 
-      await syncSend(
+      const completeCmdId = await syncSend(
         'gate.in_complete',
         {
           visit_id: activeVisitId,
@@ -410,6 +414,25 @@ function GateInContent() {
         },
         { depotId: activeDepotId, dependsOn: [reserveCmdId] }
       );
+      void drain();
+      const completeRow = await waitForOutboxResult(completeCmdId, 6_000);
+      if (completeRow?.state === 'needs_attention' || completeRow?.state === 'rejected') {
+        setStatusMsg(completeRow.last_error ?? 'Gate In could not be completed by the server.');
+        return;
+      }
+      if (completeRow?.state === 'applied') {
+        if (typeof completeRow.result?.gate_pass_no === 'string') {
+          setCompletedGatePassNo(completeRow.result.gate_pass_no);
+        }
+        if (typeof completeRow.result?.eir_no === 'string') {
+          setCompletedEirNo(completeRow.result.eir_no);
+        }
+      }
+      setCompletedVisitId(activeVisitId);
+      setStatusMsg(
+        'Gate In saved — Gate Pass and EIR issued separately. Printing is always optional.'
+      );
+      return;
     }
 
     void drain();
@@ -871,22 +894,40 @@ function GateInContent() {
                         >
                           Open Container
                         </Link>
-                        <button
-                          type="button"
-                          disabled
-                          title="Separate Gate Pass PDF route ships with Print batch"
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-slate-400"
-                        >
-                          <Printer className="h-3 w-3" /> Gate Pass (Driver Copy)
-                        </button>
-                        <button
-                          type="button"
-                          disabled
-                          title="Separate EIR PDF route ships with Print batch"
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-slate-400"
-                        >
-                          <Printer className="h-3 w-3" /> EIR (Yard Copy)
-                        </button>
+                        {completedGatePassNo ? (
+                          <a
+                            href={`/api/docs/gatepass/${encodeURIComponent(completedGatePassNo)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2.5 py-1 font-semibold text-[#0A1628] hover:border-[#E88B2A]"
+                          >
+                            <Printer className="h-3 w-3 text-[#E88B2A]" /> Gate Pass (Driver Copy)
+                          </a>
+                        ) : (
+                          <Link
+                            href="/documents"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2.5 py-1 font-semibold text-[#0A1628] hover:border-[#E88B2A]"
+                          >
+                            <Printer className="h-3 w-3 text-[#E88B2A]" /> Gate Pass (Documents)
+                          </Link>
+                        )}
+                        {completedEirNo ? (
+                          <a
+                            href={`/api/docs/eir/${encodeURIComponent(completedEirNo)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2.5 py-1 font-semibold text-[#0A1628] hover:border-[#E88B2A]"
+                          >
+                            <Printer className="h-3 w-3 text-teal-600" /> EIR (Yard Copy)
+                          </a>
+                        ) : (
+                          <Link
+                            href="/documents"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2.5 py-1 font-semibold text-[#0A1628] hover:border-[#E88B2A]"
+                          >
+                            <Printer className="h-3 w-3 text-teal-600" /> EIR (Documents)
+                          </Link>
+                        )}
                       </div>
                     )}
                   </div>

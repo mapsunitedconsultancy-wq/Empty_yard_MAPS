@@ -18,13 +18,33 @@ export async function GET(
   const decoded = decodeURIComponent(number);
   const reprint = request.nextUrl.searchParams.get('reprint') === '1';
 
-  const data = await loadGateDocPdfData('eir', decoded, auth.email, reprint);
-  if (!data) {
-    return NextResponse.json({ error: 'EIR not found' }, { status: 404 });
-  }
+  try {
+    const data = await loadGateDocPdfData('eir', decoded, auth.email, reprint);
+    if (!data) {
+      return NextResponse.json({ error: 'EIR not found' }, { status: 404 });
+    }
 
-  return pdfResponse(
-    React.createElement(EirDocument, { data }),
-    `EIR-${decoded}.pdf`
-  );
+    return await pdfResponse(
+      React.createElement(EirDocument, { data }),
+      `EIR-${decoded}.pdf`,
+      {
+        fallbackDoc: () =>
+          React.createElement(EirDocument, {
+            data: {
+              ...data,
+              photos: data.photos.map((p) => ({ ...p, url: null })),
+            },
+          }),
+      }
+    );
+  } catch (err) {
+    console.error('[api/docs/eir] Failed to generate PDF:', err);
+    return NextResponse.json(
+      {
+        error: 'Could not generate EIR PDF',
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      { status: 500 }
+    );
+  }
 }

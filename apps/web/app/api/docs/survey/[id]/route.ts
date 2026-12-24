@@ -17,13 +17,39 @@ export async function GET(
   const { id } = await context.params;
   const reprint = request.nextUrl.searchParams.get('reprint') === '1';
 
-  const data = await loadGateDocPdfData('survey', decodeURIComponent(id), auth.email, reprint);
-  if (!data) {
-    return NextResponse.json({ error: 'Survey report not found' }, { status: 404 });
-  }
+  try {
+    const data = await loadGateDocPdfData('survey', decodeURIComponent(id), auth.email, reprint);
+    if (!data) {
+      return NextResponse.json(
+        {
+          error:
+            'Survey report not found yet. If just submitted from phone, check the top sync pill and retry.',
+        },
+        { status: 404 }
+      );
+    }
 
-  return pdfResponse(
-    React.createElement(SurveyReportDocument, { data }),
-    `Survey-${data.surveyNumber ?? id}.pdf`
-  );
+    return await pdfResponse(
+      React.createElement(SurveyReportDocument, { data }),
+      `Survey-${data.surveyNumber ?? id}.pdf`,
+      {
+        fallbackDoc: () =>
+          React.createElement(SurveyReportDocument, {
+            data: {
+              ...data,
+              photos: data.photos.map((p) => ({ ...p, url: null })),
+            },
+          }),
+      }
+    );
+  } catch (err) {
+    console.error('[api/docs/survey] Failed to generate PDF:', err);
+    return NextResponse.json(
+      {
+        error: 'Could not generate Survey Report PDF',
+        detail: err instanceof Error ? err.message : String(err),
+      },
+      { status: 500 }
+    );
+  }
 }
