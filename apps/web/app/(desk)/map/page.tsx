@@ -746,13 +746,17 @@ function YardMapContent() {
     setActionMsg(null);
     try {
       if (slot.blocked_reason) {
-        const cmdId = await syncSend('yard.unblock_slot', { slot_code: slot.code }, { depotId: activeDepotId });
+        const cmdId = await syncSend(
+          'yard.unblock_slot',
+          { slot_id: slot.slot_id, slot_code: slot.code },
+          { depotId: activeDepotId }
+        );
         setActionMsg({ kind: 'ok', text: `Unblock queued (${cmdId.slice(0, 8)}…) — syncing.` });
       } else {
         const reason = blockReason.trim() || 'Maintenance';
         const cmdId = await syncSend(
           'yard.block_slot',
-          { slot_code: slot.code, reason },
+          { slot_id: slot.slot_id, slot_code: slot.code, reason },
           { depotId: activeDepotId }
         );
         setBlockReason('');

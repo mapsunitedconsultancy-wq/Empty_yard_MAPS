@@ -1073,36 +1073,152 @@ export function useSurveysList(depotId: string | null) {
     staleTime: 15_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const { data, error } = await supabase
-        .from('surveys')
-        .select(
-          'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, status, container:containers(number, iso_code))'
-        )
-        .eq('depot_id', depotId!)
-        .order('occurred_at', { ascending: false })
-        .limit(150);
-      if (error) throw error;
-      return (data ?? []) as Array<{
-        id: string;
-        visit_id: string | null;
-        pending_container_no: string | null;
-        kind: string;
-        mode: string;
-        grade: string;
-        condition: string;
-        cleanliness: string;
-        remarks: string;
-        send_to: string | null;
-        number: string | null;
-        occurred_at: string;
-        is_late_flagged: boolean;
-        visit: {
+      const [svRes, profRes] = await Promise.all([
+        supabase
+          .from('surveys')
+          .select(
+            'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, surveyor_id, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, photos_due_at, status, out_at, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+          )
+          .eq('depot_id', depotId!)
+          .order('occurred_at', { ascending: false })
+          .limit(150),
+        supabase.from('profiles').select('user_id, full_name').eq('active', true),
+      ]);
+      if (svRes.error) throw svRes.error;
+
+      const rawRows = svRes.data ?? [];
+      const profMap = new Map<string, string>();
+      if (!profRes.error) {
+        for (const p of profRes.data ?? []) {
+          profMap.set(String(p.user_id), String(p.full_name));
+        }
+      }
+
+      // Compute accurate photo counts across both visit_id and owner_id = survey.id
+      const surveyIds = rawRows.map((r) => String(r.id));
+      const visitIds = Array.from(
+        new Set(rawRows.map((r) => (r.visit_id ? String(r.visit_id) : '')).filter(Boolean))
+      );
+      const visitPhotoSets = new Map<string, Set<string>>();
+      const surveyPhotoSets = new Map<string, Set<string>>();
+      const addTo = (m: Map<string, Set<string>>, k: string, v: string) => {
+        let s = m.get(k);
+        if (!s) {
+          s = new Set<string>();
+          m.set(k, s);
+        }
+        s.add(v);
+      };
+
+      const photoReqs = [];
+      if (visitIds.length > 0) {
+        photoReqs.push(
+          supabase
+            .from('photos')
+            .select('id, visit_id, owner_id')
+            .eq('depot_id', depotId!)
+            .eq('is_current', true)
+            .in('visit_id', visitIds)
+        );
+      }
+      if (surveyIds.length > 0) {
+        photoReqs.push(
+          supabase
+            .from('photos')
+            .select('id, visit_id, owner_id')
+            .eq('depot_id', depotId!)
+            .eq('is_current', true)
+            .in('owner_id', surveyIds)
+        );
+      }
+      if (photoReqs.length > 0) {
+        const results = await Promise.all(photoReqs);
+        for (const res of results) {
+          for (const ph of res.data ?? []) {
+            const pId = String(ph.id);
+            if (ph.visit_id) addTo(visitPhotoSets, String(ph.visit_id), pId);
+            if (ph.owner_id) addTo(surveyPhotoSets, String(ph.owner_id), pId);
+          }
+        }
+      }
+
+      return rawRows.map((r) => {
+        const visitObj = (Array.isArray(r.visit) ? r.visit[0] : r.visit) as {
           id?: string;
           photo_status?: string;
+          photos_due_at?: string | null;
           status?: string;
-          container?: { number?: string; iso_code?: string | null } | null;
+          out_at?: string | null;
+          container?: {
+            number?: string;
+            iso_code?: string | null;
+            owner?: { name?: string; short_name?: string | null } | Array<{ name?: string; short_name?: string | null }> | null;
+          } | Array<{
+            number?: string;
+            iso_code?: string | null;
+            owner?: { name?: string; short_name?: string | null } | Array<{ name?: string; short_name?: string | null }> | null;
+          }> | null;
+          placements?: Array<{
+            removed_at?: string | null;
+            slot?: { code?: string } | Array<{ code?: string }> | null;
+          }>;
+          gate_transactions?: Array<{
+            direction: string;
+            gate_pass_no: string | null;
+            eir_no: string | null;
+          }>;
         } | null;
-      }>;
+
+        const cRel = visitObj?.container;
+        const cObj = Array.isArray(cRel) ? cRel[0] : cRel;
+        const oRel = cObj?.owner;
+        const oObj = Array.isArray(oRel) ? oRel[0] : oRel;
+        const activePl = (visitObj?.placements ?? []).find((p) => !p.removed_at) ?? null;
+        const slotRel = activePl?.slot;
+        const slotObj = Array.isArray(slotRel) ? slotRel[0] : slotRel;
+
+        const targetDir = r.kind === 'gate_out' ? 'out' : 'in';
+        const gts = visitObj?.gate_transactions ?? [];
+        const matchTx = gts.find((t) => t.direction === targetDir) ?? gts[0] ?? null;
+
+        const combined = new Set<string>();
+        if (r.visit_id) {
+          for (const pid of visitPhotoSets.get(String(r.visit_id)) ?? []) combined.add(pid);
+        }
+        for (const pid of surveyPhotoSets.get(String(r.id)) ?? []) combined.add(pid);
+
+        return {
+          id: String(r.id),
+          visit_id: (r.visit_id as string | null) ?? null,
+          pending_container_no: (r.pending_container_no as string | null) ?? null,
+          kind: String(r.kind),
+          mode: String(r.mode),
+          grade: String(r.grade),
+          condition: String(r.condition),
+          cleanliness: String(r.cleanliness),
+          remarks: String(r.remarks ?? ''),
+          send_to: (r.send_to as string | null) ?? null,
+          number: (r.number as string | null) ?? null,
+          occurred_at: String(r.occurred_at),
+          is_late_flagged: Boolean(r.is_late_flagged),
+          surveyor_name: r.surveyor_id ? (profMap.get(String(r.surveyor_id)) ?? 'Surveyor') : 'Surveyor',
+          line_name: oObj?.short_name ?? oObj?.name ?? null,
+          slot_code: slotObj?.code ?? null,
+          gate_pass_no: matchTx?.gate_pass_no ?? null,
+          eir_no: matchTx?.eir_no ?? null,
+          photo_count: combined.size,
+          photos_due_at: visitObj?.photos_due_at ?? null,
+          out_at: visitObj?.out_at ?? null,
+          visit: visitObj
+            ? {
+                id: visitObj.id,
+                photo_status: visitObj.photo_status,
+                status: visitObj.status,
+                container: cObj ? { number: cObj.number, iso_code: cObj.iso_code } : null,
+              }
+            : null,
+        };
+      });
     },
   });
 }
