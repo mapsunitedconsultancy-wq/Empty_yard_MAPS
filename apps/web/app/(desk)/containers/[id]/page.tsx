@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Download,
   Lock,
   Unlock,
 } from 'lucide-react';
@@ -132,23 +133,35 @@ export default function ContainerDetailPage({
             </p>
           </div>
 
-          {currentVisit && !currentVisit.out_at && (
-            <button
-              type="button"
-              onClick={() => void handleHoldToggle()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#E2DBD0] bg-white px-3 text-xs font-semibold hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
-            >
-              {currentVisit.status === 'On hold' ? (
-                <>
-                  <Unlock className="h-3.5 w-3.5 text-emerald-600" /> Release hold
-                </>
-              ) : (
-                <>
-                  <Lock className="h-3.5 w-3.5 text-amber-600" /> Place on hold
-                </>
-              )}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {currentVisit && (
+              <a
+                href={`/api/docs/container-bundle/${encodeURIComponent(currentVisit.id as string)}`}
+                download
+                title="Download Survey Report, Gate Pass, EIR PDFs and all submitted photos as ZIP"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-3 text-xs font-semibold text-[#0A1628] transition hover:opacity-95"
+              >
+                <Download className="h-3.5 w-3.5" /> Download ZIP (Reports + Photos)
+              </a>
+            )}
+            {currentVisit && !currentVisit.out_at && (
+              <button
+                type="button"
+                onClick={() => void handleHoldToggle()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#E2DBD0] bg-white px-3 text-xs font-semibold hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
+              >
+                {currentVisit.status === 'On hold' ? (
+                  <>
+                    <Unlock className="h-3.5 w-3.5 text-emerald-600" /> Release hold
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-3.5 w-3.5 text-amber-600" /> Place on hold
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {actionNote && (
@@ -427,6 +440,13 @@ export default function ContainerDetailPage({
                 <div className="flex items-center gap-2">
                   <GradeChip grade={v.grade as string | null} />
                   <StatusChip status={v.status as string} />
+                  <a
+                    href={`/api/docs/container-bundle/${encodeURIComponent(v.id as string)}`}
+                    download
+                    className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <Download className="h-3 w-3" /> ZIP
+                  </a>
                 </div>
               </div>
             ))}

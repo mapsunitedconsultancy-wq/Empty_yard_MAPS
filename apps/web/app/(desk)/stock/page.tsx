@@ -320,6 +320,7 @@ function StockContent() {
                       <th className="px-3 py-2 font-semibold">Photos</th>
                       <th className="px-3 py-2 font-semibold">Gate In (IST)</th>
                       <th className="px-3 py-2 text-right font-semibold">Dwell</th>
+                      <th className="px-3 py-2 text-right font-semibold">Bundle</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -354,6 +355,16 @@ function StockContent() {
                         </td>
                         <td className="font-mono-code px-3 py-2 text-right tabular-nums">
                           {r.dwell_days_ist}d
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <a
+                            href={`/api/docs/container-bundle/${encodeURIComponent(r.visit_id)}`}
+                            download
+                            title="Download 3 reports + all submitted photos as ZIP"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] transition hover:border-[#E88B2A] hover:text-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                          >
+                            <Download className="h-3 w-3" /> ZIP
+                          </a>
                         </td>
                       </tr>
                     ))}

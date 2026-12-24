@@ -133,6 +133,7 @@ export default function PhotoArchivePage() {
                   <th className="px-3 py-2 font-semibold">Count</th>
                   <th className="px-3 py-2 font-semibold">Due (IST)</th>
                   <th className="px-3 py-2 font-semibold">Status</th>
+                  <th className="px-3 py-2 text-right font-semibold">Bundle</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -147,6 +148,16 @@ export default function PhotoArchivePage() {
                     <td className="font-mono-code px-3 py-2">{p.photo_count}/8</td>
                     <td className="font-mono-code px-3 py-2 text-slate-500">{formatIstDateTime(p.photos_due_at)}</td>
                     <td className="px-3 py-2"><StatusChip status={p.is_overdue ? 'Overdue' : 'Pending'} /></td>
+                    <td className="px-3 py-2 text-right">
+                      <a
+                        href={`/api/docs/container-bundle/${encodeURIComponent(p.visit_id)}`}
+                        download
+                        title="Download reports + submitted photos as ZIP"
+                        className="inline-flex items-center gap-1 rounded border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <Download className="h-3 w-3" /> ZIP
+                      </a>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -188,12 +199,20 @@ export default function PhotoArchivePage() {
                     <td className="font-mono-code px-3 py-2 text-slate-500">{formatIstDateTime(a.made_at)}</td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        <a
+                          href={`/api/docs/container-bundle/${encodeURIComponent(a.visit_id)}`}
+                          download
+                          title="Download 3 reports + all submitted photos as ZIP"
+                          className="inline-flex items-center gap-1 rounded border border-[#E88B2A]/60 bg-[#E88B2A]/10 px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:bg-[#E88B2A]/20 dark:text-[#E88B2A]"
+                        >
+                          <Download className="h-3 w-3" /> Bundle
+                        </a>
                         {a.signed_url && (
                           <a
                             href={a.signed_url}
                             className="inline-flex items-center gap-1 rounded border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold hover:border-[#E88B2A]"
                           >
-                            <Download className="h-3 w-3" /> ZIP
+                            <Download className="h-3 w-3" /> Photos
                           </a>
                         )}
                         <button

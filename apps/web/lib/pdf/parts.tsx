@@ -84,7 +84,7 @@ const PHOTO_SLOT_ALIASES: Record<string, string> = {
   UNDERSIDE: 'FLOOR',
 };
 
-function normalizePhotoAngle(slotCode: string): string {
+export function normalizePhotoAngle(slotCode: string): string {
   const key = slotCode.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   return PHOTO_SLOT_ALIASES[key] ?? key;
 }
