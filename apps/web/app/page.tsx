@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, KeyRound, LayoutDashboard, LogIn, Search } from 'lucide-react';
+import { ArrowRight, KeyRound, LayoutDashboard, LogIn, Search, UserPlus } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 
 export default function HomePage() {
@@ -52,6 +52,15 @@ export default function HomePage() {
               </>
             )}
           </Link>
+
+          {!userEmail && (
+            <Link
+              href="/register"
+              className="inline-flex h-11 items-center gap-2 rounded-xl border border-[#0A1628] bg-[#0A1628] px-5 text-sm font-semibold text-white hover:opacity-95"
+            >
+              <UserPlus className="h-4 w-4 text-[#E88B2A]" /> Register New Yard
+            </Link>
+          )}
 
           <Link
             href="/device"

@@ -8,13 +8,15 @@ import { PageSkeleton } from '@/components/ui/enterprise-states';
 
 export default function DeskLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { configured, loading, userEmail } = useDepotSession();
+  const { configured, loading, userEmail, memberships } = useDepotSession();
 
   useEffect(() => {
     if (configured && !loading && !userEmail) {
       router.replace('/login');
+    } else if (configured && !loading && userEmail && memberships.length === 0) {
+      router.replace('/register');
     }
-  }, [configured, loading, userEmail, router]);
+  }, [configured, loading, userEmail, memberships.length, router]);
 
   if (configured && loading) {
     return (
