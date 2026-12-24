@@ -18,6 +18,7 @@ export async function GET(
   const decoded = decodeURIComponent(number);
   const sp = request.nextUrl.searchParams;
   const reprint = sp.get('reprint') === '1';
+  const download = sp.get('download') === '1';
 
   try {
     const data = await loadGateDocPdfData('gatepass', decoded, auth.email, reprint);
@@ -33,7 +34,8 @@ export async function GET(
 
     return await pdfResponse(
       React.createElement(GatePassDocument, { data, copies }),
-      `GatePass-${decoded}.pdf`
+      `GatePass-${decoded}.pdf`,
+      { download }
     );
   } catch (err) {
     console.error('[api/docs/gatepass] Failed to generate PDF:', err);

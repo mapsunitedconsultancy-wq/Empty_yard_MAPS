@@ -622,7 +622,7 @@ export function useGateMasters(depotId: string | null) {
     staleTime: 5 * 60_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [partiesRes, ownerCodesRes, typesRes, photoSlotsRes] = await Promise.all([
+      const [partiesRes, ownerCodesRes, typesRes, photoSlotsRes, loloRatesRes, liftOnRatesRes] = await Promise.all([
         supabase
           .from('parties')
           .select('id, kind, name, short_name, active')
@@ -647,6 +647,20 @@ export function useGateMasters(depotId: string | null) {
           .eq('survey_kind', 'gate_in')
           .eq('active', true)
           .order('sort'),
+        supabase
+          .from('tariff_rates')
+          .select('id, charge_code, size_type, rate_paise, sac, gst_pct, bill_to, unit, tariff:tariffs(name, scope, party_id)')
+          .eq('depot_id', depotId!)
+          .eq('charge_code', 'LIFT_OFF')
+          .eq('active', true)
+          .order('valid_from', { ascending: false }),
+        supabase
+          .from('tariff_rates')
+          .select('id, charge_code, size_type, rate_paise, sac, gst_pct, bill_to, unit, tariff:tariffs(name, scope, party_id)')
+          .eq('depot_id', depotId!)
+          .eq('charge_code', 'LIFT_ON')
+          .eq('active', true)
+          .order('valid_from', { ascending: false }),
       ]);
 
       if (partiesRes.error) throw partiesRes.error;
@@ -681,6 +695,46 @@ export function useGateMasters(depotId: string | null) {
           sort: number;
           required_look: boolean;
         }>,
+        loloRates: (loloRatesRes.error ? [] : (loloRatesRes.data ?? [])).map((r) => {
+          const tObj = (Array.isArray(r.tariff) ? r.tariff[0] : r.tariff) as {
+            name?: string;
+            scope?: string;
+            party_id?: string | null;
+          } | null;
+          return {
+            id: String(r.id),
+            charge_code: String(r.charge_code),
+            size_type: String(r.size_type),
+            rate_paise: Number(r.rate_paise ?? 0),
+            sac: String(r.sac ?? '996719'),
+            gst_pct: Number(r.gst_pct ?? 18),
+            bill_to: String(r.bill_to ?? 'line'),
+            unit: String(r.unit ?? 'per_box'),
+            tariff_name: tObj?.name ?? 'Depot Standard Tariff',
+            tariff_scope: tObj?.scope ?? 'standard',
+            tariff_party_id: tObj?.party_id ?? null,
+          };
+        }),
+        liftOnRates: (liftOnRatesRes.error ? [] : (liftOnRatesRes.data ?? [])).map((r) => {
+          const tObj = (Array.isArray(r.tariff) ? r.tariff[0] : r.tariff) as {
+            name?: string;
+            scope?: string;
+            party_id?: string | null;
+          } | null;
+          return {
+            id: String(r.id),
+            charge_code: String(r.charge_code),
+            size_type: String(r.size_type),
+            rate_paise: Number(r.rate_paise ?? 0),
+            sac: String(r.sac ?? '996719'),
+            gst_pct: Number(r.gst_pct ?? 18),
+            bill_to: String(r.bill_to ?? 'line'),
+            unit: String(r.unit ?? 'per_box'),
+            tariff_name: tObj?.name ?? 'Depot Standard Tariff',
+            tariff_scope: tObj?.scope ?? 'standard',
+            tariff_party_id: tObj?.party_id ?? null,
+          };
+        }),
       };
     },
   });
@@ -718,6 +772,296 @@ export function usePreAdvices(depotId: string | null) {
         line: { name?: string; short_name?: string | null } | null;
         party: { name?: string; short_name?: string | null } | null;
       }>;
+    },
+  });
+}
+
+export interface PendingSurveyorVisitRow {
+  visit_id: string;
+  container_no: string;
+  iso_code: string | null;
+  line_name: string | null;
+  truck_no: string | null;
+  driver_name: string | null;
+  grade: string | null;
+  cleanliness: string | null;
+  survey_number: string | null;
+  survey_mode: 'full' | 'quick';
+  photo_count: number;
+  in_at: string;
+}
+
+/** Open visits submitted from the surveyor app ("Place later") awaiting desk verification & Gate Pass. */
+export function usePendingSurveyorVisits(depotId: string | null) {
+  return useQuery({
+    queryKey: ['pending-surveyor-visits', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async (): Promise<PendingSurveyorVisitRow[]> => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('container_visits')
+        .select(
+          'id, in_at, in_truck, in_driver, grade, cleanliness, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name)), gate_transactions(direction, gate_pass_no, completed_at, occurred_at), surveys(id, number, kind, mode, superseded_by, occurred_at)'
+        )
+        .eq('depot_id', depotId!)
+        .is('out_at', null)
+        .order('in_at', { ascending: false })
+        .limit(40);
+      if (error) throw error;
+
+      const candidates = (data ?? []).filter((row) => {
+        const gts = (row.gate_transactions ?? []) as Array<{
+          direction: string;
+          gate_pass_no: string | null;
+          completed_at: string | null;
+        }>;
+        const inTx = gts.find((t) => t.direction === 'in');
+        const hasPendingGatePass = !inTx || (!inTx.gate_pass_no && !inTx.completed_at);
+        const svs = (row.surveys ?? []) as Array<{ kind: string; superseded_by: string | null }>;
+        const hasCurrentSurvey = svs.some((s) => s.kind === 'gate_in' && !s.superseded_by);
+        return hasPendingGatePass && hasCurrentSurvey;
+      });
+
+      const visitIds = candidates.map((r) => String(r.id));
+      const surveyToVisit = new Map<string, string>();
+      for (const r of candidates) {
+        for (const sv of (r.surveys ?? []) as Array<{ id: string }>) {
+          surveyToVisit.set(sv.id, String(r.id));
+        }
+      }
+      const photoSets = new Map<string, Set<string>>();
+      const addPhoto = (vId: string, pId: string) => {
+        let s = photoSets.get(vId);
+        if (!s) {
+          s = new Set<string>();
+          photoSets.set(vId, s);
+        }
+        s.add(pId);
+      };
+      if (visitIds.length > 0) {
+        const reqs = [
+          supabase
+            .from('photos')
+            .select('id, visit_id, owner_id')
+            .eq('depot_id', depotId!)
+            .eq('is_current', true)
+            .in('visit_id', visitIds),
+        ];
+        const svIds = Array.from(surveyToVisit.keys());
+        if (svIds.length > 0) {
+          reqs.push(
+            supabase
+              .from('photos')
+              .select('id, visit_id, owner_id')
+              .eq('depot_id', depotId!)
+              .eq('is_current', true)
+              .in('owner_id', svIds)
+          );
+        }
+        const phResults = await Promise.all(reqs);
+        for (const res of phResults) {
+          for (const ph of res.data ?? []) {
+            if (ph.visit_id) addPhoto(String(ph.visit_id), String(ph.id));
+            if (ph.owner_id) {
+              const mv = surveyToVisit.get(String(ph.owner_id));
+              if (mv) addPhoto(mv, String(ph.id));
+            }
+          }
+        }
+      }
+
+      return candidates.map((row) => {
+        const c = (Array.isArray(row.container) ? row.container[0] : row.container) as {
+          number?: string;
+          iso_code?: string | null;
+          owner?: { name?: string } | Array<{ name?: string }> | null;
+        } | null;
+        const ownerRel = c?.owner;
+        const ownerObj = Array.isArray(ownerRel) ? ownerRel[0] : ownerRel;
+        const svs = (row.surveys ?? []) as Array<{
+          number: string | null;
+          kind: string;
+          mode: string | null;
+          superseded_by: string | null;
+        }>;
+        const sv = svs.find((s) => s.kind === 'gate_in' && !s.superseded_by) ?? svs[0];
+        return {
+          visit_id: String(row.id),
+          container_no: c?.number ?? '—',
+          iso_code: c?.iso_code ?? null,
+          line_name: ownerObj?.name ?? null,
+          truck_no: (row.in_truck as string | null) ?? null,
+          driver_name: (row.in_driver as string | null) ?? null,
+          grade: (row.grade as string | null) ?? null,
+          cleanliness: (row.cleanliness as string | null) ?? null,
+          survey_number: sv?.number ?? null,
+          survey_mode: sv?.mode === 'quick' ? 'quick' : 'full',
+          photo_count: photoSets.get(String(row.id))?.size ?? 0,
+          in_at: String(row.in_at),
+        };
+      });
+    },
+  });
+}
+
+export interface VisitGateInPrefillData {
+  visit_id: string;
+  container_no: string;
+  iso_code: string | null;
+  owner_party_id: string | null;
+  in_type: string | null;
+  from_party_id: string | null;
+  truck_no: string | null;
+  transporter_id: string | null;
+  driver_name: string | null;
+  driver_mobile: string | null;
+  driver_licence: string | null;
+  gate: string | null;
+  lane: string | null;
+  survey: {
+    id: string;
+    number: string | null;
+    mode: 'full' | 'quick';
+    grade: 'A' | 'B' | 'C' | 'D';
+    cleanliness: string;
+    send_to: 'stack' | 'wash' | 'estimate' | 'pti';
+    seal_no: string | null;
+    remarks: string;
+  } | null;
+  damages: Array<{
+    id: string;
+    face: string;
+    x: number | null;
+    y: number | null;
+    damage_code: string;
+    size_cm: number | null;
+    remark: string;
+  }>;
+  photo_count: number;
+  gate_pass_no: string | null;
+  eir_no: string | null;
+}
+
+/** Loads every detail saved by the surveyor for a visit so desk /gate-in prefills 100% from Supabase. */
+export function useVisitGateInPrefill(visitId: string | null) {
+  return useQuery({
+    queryKey: ['visit-gatein-prefill', visitId],
+    enabled: Boolean(visitId) && isSupabaseConfigured(),
+    staleTime: 0,
+    queryFn: async (): Promise<VisitGateInPrefillData | null> => {
+      const supabase = getSupabaseBrowserClient();
+      const { data: v, error } = await supabase
+        .from('container_visits')
+        .select(
+          'id, in_type, from_party_id, in_truck, in_driver, grade, cleanliness, container:containers(number, iso_code, owner_party_id)'
+        )
+        .eq('id', visitId!)
+        .maybeSingle();
+      if (error || !v) return null;
+
+      const [gtRes, svRes] = await Promise.all([
+        supabase
+          .from('gate_transactions')
+          .select('truck_no, transporter_id, driver_name, driver_mobile, driver_licence, gate, lane, gate_pass_no, eir_no')
+          .eq('visit_id', visitId!)
+          .eq('direction', 'in')
+          .order('occurred_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('surveys')
+          .select('id, number, mode, grade, cleanliness, send_to, seal_no, remarks')
+          .eq('visit_id', visitId!)
+          .eq('kind', 'gate_in')
+          .is('superseded_by', null)
+          .order('occurred_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      const sv = svRes.data as {
+        id: string;
+        number: string | null;
+        mode: string | null;
+        grade: string | null;
+        cleanliness: string | null;
+        send_to: string | null;
+        seal_no: string | null;
+        remarks: string | null;
+      } | null;
+
+      const [dmgRes, phRes] = await Promise.all([
+        sv
+          ? supabase
+              .from('survey_damages')
+              .select('id, face, x, y, damage_code, size_cm, remark')
+              .eq('survey_id', sv.id)
+              .order('created_at')
+          : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+        sv
+          ? supabase
+              .from('photos')
+              .select('id')
+              .eq('is_current', true)
+              .or(`visit_id.eq.${visitId!},owner_id.eq.${sv.id}`)
+          : supabase
+              .from('photos')
+              .select('id')
+              .eq('is_current', true)
+              .eq('visit_id', visitId!),
+      ]);
+
+      const c = (Array.isArray(v.container) ? v.container[0] : v.container) as {
+        number?: string;
+        iso_code?: string | null;
+        owner_party_id?: string | null;
+      } | null;
+      const gt = gtRes.data as Record<string, unknown> | null;
+      const gradeVal = (sv?.grade ?? v.grade ?? 'B').toUpperCase();
+      const sendToVal = sv?.send_to ?? 'stack';
+
+      return {
+        visit_id: String(v.id),
+        container_no: c?.number ?? '',
+        iso_code: c?.iso_code ?? null,
+        owner_party_id: c?.owner_party_id ?? null,
+        in_type: (v.in_type as string | null) ?? null,
+        from_party_id: (v.from_party_id as string | null) ?? null,
+        truck_no: (gt?.truck_no as string | null) ?? (v.in_truck as string | null) ?? null,
+        transporter_id: (gt?.transporter_id as string | null) ?? null,
+        driver_name: (gt?.driver_name as string | null) ?? (v.in_driver as string | null) ?? null,
+        driver_mobile: (gt?.driver_mobile as string | null) ?? null,
+        driver_licence: (gt?.driver_licence as string | null) ?? null,
+        gate: (gt?.gate as string | null) ?? null,
+        lane: (gt?.lane as string | null) ?? null,
+        survey: sv
+          ? {
+              id: sv.id,
+              number: sv.number,
+              mode: sv.mode === 'quick' ? 'quick' : 'full',
+              grade: (['A', 'B', 'C', 'D'].includes(gradeVal) ? gradeVal : 'B') as 'A' | 'B' | 'C' | 'D',
+              cleanliness: sv.cleanliness ?? 'clean',
+              send_to: (['stack', 'wash', 'estimate', 'pti'].includes(sendToVal)
+                ? sendToVal
+                : 'stack') as 'stack' | 'wash' | 'estimate' | 'pti',
+              seal_no: sv.seal_no,
+              remarks: sv.remarks ?? '',
+            }
+          : null,
+        damages: (dmgRes.data ?? []).map((d) => ({
+          id: String(d.id),
+          face: String(d.face ?? 'left'),
+          x: d.x !== null && d.x !== undefined ? Number(d.x) : null,
+          y: d.y !== null && d.y !== undefined ? Number(d.y) : null,
+          damage_code: String(d.damage_code ?? 'DT'),
+          size_cm: d.size_cm !== null && d.size_cm !== undefined ? Number(d.size_cm) : null,
+          remark: String(d.remark ?? ''),
+        })),
+        photo_count: (phRes.data ?? []).length,
+        gate_pass_no: (gt?.gate_pass_no as string | null) ?? null,
+        eir_no: (gt?.eir_no as string | null) ?? null,
+      };
     },
   });
 }

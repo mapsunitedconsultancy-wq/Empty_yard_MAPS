@@ -15,9 +15,10 @@ export async function requirePdfUser(): Promise<{ email: string } | NextResponse
 export async function pdfResponse(
   doc: React.ReactElement<unknown>,
   filename: string,
-  opts?: { fallbackDoc?: () => React.ReactElement<unknown> }
+  opts?: { fallbackDoc?: () => React.ReactElement<unknown>; download?: boolean }
 ): Promise<NextResponse> {
   const safeName = filename.replace(/[^A-Za-z0-9._-]/g, '_');
+  const disposition = opts?.download ? 'attachment' : 'inline';
   let buffer: Buffer;
   try {
     buffer = await renderToBuffer(doc as React.ReactElement<DocumentProps>);
@@ -51,7 +52,7 @@ export async function pdfResponse(
     status: 200,
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `inline; filename="${safeName}"`,
+      'Content-Disposition': `${disposition}; filename="${safeName}"`,
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
     },

@@ -16,6 +16,7 @@ export async function GET(
 
   const { visitId } = await context.params;
   const reprint = request.nextUrl.searchParams.get('reprint') === '1';
+  const download = request.nextUrl.searchParams.get('download') === '1';
 
   const data = await loadChargesStatementPdfData(visitId, auth.email, reprint);
   if (!data) {
@@ -24,6 +25,7 @@ export async function GET(
 
   return pdfResponse(
     React.createElement(ChargesStatementDocument, { data }),
-    `ChargesStatement-${data.statementNo}.pdf`
+    `ChargesStatement-${data.statementNo}.pdf`,
+    { download }
   );
 }

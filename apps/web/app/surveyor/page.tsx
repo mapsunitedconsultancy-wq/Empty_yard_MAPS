@@ -10,10 +10,12 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Delete,
+  Download,
   FileText,
   Home,
   KeyRound,
   LayoutDashboard,
+  Loader2,
   MapPin,
   RefreshCw,
   RotateCw,
@@ -31,6 +33,7 @@ import {
 import { useDepotSession, useSyncStatus } from '@/components/providers';
 import { SyncStatusPill } from '@/components/sync-status-pill';
 import { StatusChip } from '@/components/ui/status-chip';
+import { ZipDownloadButton } from '@/components/ui/zip-download-button';
 import {
   useDailyStock,
   useGateMasters,
@@ -108,6 +111,11 @@ interface SubmittedSummary {
   visitId: string | null;
   timestampIso: string;
   syncedLabel: string;
+  sentToDesk?: boolean;
+  gatePassNo?: string | null;
+  eirNo?: string | null;
+  pendingDocs?: boolean;
+  completeCmdId?: string | null;
 }
 
 export default function SurveyorPwaPage() {
@@ -307,6 +315,66 @@ export default function SurveyorPwaPage() {
   const [submitting, setSubmitting] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [doneSummary, setDoneSummary] = useState<SubmittedSummary | null>(null);
+
+  // Auto-poll outbox & DB while Gate Pass / EIR are still syncing on mobile
+  useEffect(() => {
+    if (!doneSummary || !doneSummary.pendingDocs || doneSummary.sentToDesk) return;
+    let active = true;
+    const poll = window.setInterval(async () => {
+      try {
+        if (doneSummary.completeCmdId) {
+          const db = getSyncDb();
+          const row = await db.outbox.get(doneSummary.completeCmdId);
+          if (row?.state === 'applied' && active) {
+            setDoneSummary((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    gatePassNo:
+                      typeof row.result?.gate_pass_no === 'string'
+                        ? row.result.gate_pass_no
+                        : prev.gatePassNo,
+                    eirNo:
+                      typeof row.result?.eir_no === 'string' ? row.result.eir_no : prev.eirNo,
+                    pendingDocs: false,
+                  }
+                : prev
+            );
+            return;
+          }
+        }
+        if (doneSummary.visitId && isSupabaseConfigured()) {
+          const supabase = getSupabaseBrowserClient();
+          const { data } = await supabase
+            .from('gate_transactions')
+            .select('gate_pass_no, eir_no')
+            .eq('visit_id', doneSummary.visitId)
+            .eq('direction', 'in')
+            .order('occurred_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (data?.gate_pass_no && active) {
+            setDoneSummary((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    gatePassNo: data.gate_pass_no as string,
+                    eirNo: (data.eir_no as string | null) ?? prev.eirNo,
+                    pendingDocs: false,
+                  }
+                : prev
+            );
+          }
+        }
+      } catch {
+        // retry on next tick
+      }
+    }, 2_000);
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+    };
+  }, [doneSummary]);
 
   const iso = validateIsoContainer(containerNo);
   const selectedTypeObj = containerTypes.find((c) => c.iso_code === isoCode);
@@ -603,6 +671,13 @@ export default function SurveyorPwaPage() {
         : '';
       const targetSlot = !usePlaceLater ? slots.find((s) => s.code === baseSlotCode) : null;
 
+      let gatePassNo: string | null = null;
+      let eirNo: string | null = null;
+      let pendingDocs = false;
+      let completeCmdId: string | null = null;
+
+      // When "Place later" is chosen, leave gate.in_complete for the desk so the desk can
+      // verify all prefilled surveyor details, assign a slot, and issue the Gate Pass.
       if (activeVisitId && targetSlot) {
         const resCmdId = await syncSend(
           'yard.reserve_slot',
@@ -614,7 +689,7 @@ export default function SurveyorPwaPage() {
           },
           { depotId: activeDepotId, dependsOn: [surveyCmdId] }
         );
-        const completeCmdId = await syncSend(
+        completeCmdId = await syncSend(
           'gate.in_complete',
           {
             visit_id: activeVisitId,
@@ -623,10 +698,21 @@ export default function SurveyorPwaPage() {
           },
           { depotId: activeDepotId, dependsOn: [resCmdId] }
         );
-        await waitForOutboxResult(completeCmdId, 5_000);
+        void drain();
+        const completeRow = await waitForOutboxResult(completeCmdId, 15_000);
+        if (completeRow?.state === 'applied') {
+          if (typeof completeRow.result?.gate_pass_no === 'string') {
+            gatePassNo = completeRow.result.gate_pass_no;
+          }
+          if (typeof completeRow.result?.eir_no === 'string') {
+            eirNo = completeRow.result.eir_no;
+          }
+        } else if (completeRow?.state !== 'needs_attention' && completeRow?.state !== 'rejected') {
+          pendingDocs = true;
+        }
+      } else {
+        void drain();
       }
-
-      void drain();
 
       const photoDone = Object.keys(capturedPhotos).length;
       const isPending = opts.quick || (photoSlots.length > 0 && photoDone < photoSlots.length);
@@ -637,16 +723,22 @@ export default function SurveyorPwaPage() {
         containerNo: iso.normalized,
         grade: finalGrade,
         condition: finalRemarks || 'Sound, no damage found',
-        slotLabel: usePlaceLater || !targetSlot ? 'Place later' : formattedLocCode,
+        slotLabel: usePlaceLater || !targetSlot ? 'Place later (sent to desk)' : formattedLocCode,
         photoStatus: isPending ? 'Pending' : 'Complete',
         surveyType: opts.quick ? 'quick' : 'full',
         visitId: activeVisitId,
         timestampIso: new Date().toISOString(),
         syncedLabel: serverSurveyNo ? 'Uploaded' : activeVisitId ? 'Uploading…' : 'Saved offline — will sync',
+        sentToDesk: usePlaceLater || !targetSlot,
+        gatePassNo,
+        eirNo,
+        pendingDocs,
+        completeCmdId,
       });
       setScreen('done');
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['pending-photos', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
@@ -2293,6 +2385,55 @@ export default function SurveyorPwaPage() {
                 </strong>
               </div>
             </div>
+            {doneSummary.sentToDesk && (
+              <div className="rounded-xl bg-amber-300/95 p-3 text-left text-xs font-semibold text-[#0A1628]">
+                Sent to Desk for verification — the desk can open Gate In with all details prefilled, assign a yard slot, and issue the Gate Pass.
+              </div>
+            )}
+
+            {doneSummary.pendingDocs && !doneSummary.sentToDesk && (
+              <div className="flex items-center justify-center gap-2 rounded-xl bg-emerald-700/70 p-2.5 text-xs font-semibold text-white">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Issuing Gate Pass &amp; EIR…
+              </div>
+            )}
+
+            {/* Gate Pass / EIR / ZIP Downloads on Mobile */}
+            {(doneSummary.gatePassNo || doneSummary.eirNo || doneSummary.visitId) && (
+              <div className="space-y-2 pt-1">
+                {doneSummary.gatePassNo && (
+                  <a
+                    href={`/api/docs/gatepass/${encodeURIComponent(doneSummary.gatePassNo)}?download=1`}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E88B2A] text-xs font-bold text-[#0A1628]"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download Gate Pass ({doneSummary.gatePassNo})
+                  </a>
+                )}
+                {doneSummary.eirNo && (
+                  <a
+                    href={`/api/docs/eir/${encodeURIComponent(doneSummary.eirNo)}?download=1`}
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0A1628] text-xs font-bold text-white"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download EIR ({doneSummary.eirNo})
+                  </a>
+                )}
+                {doneSummary.visitId && (
+                  <ZipDownloadButton
+                    url={`/api/docs/container-bundle/${encodeURIComponent(doneSummary.visitId)}`}
+                    fallbackFilename={`${doneSummary.containerNo}_reports_and_photos.zip`}
+                    label={
+                      doneSummary.sentToDesk
+                        ? 'Download Survey & Photos ZIP'
+                        : 'Download ZIP (3 PDFs + Photos)'
+                    }
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-900 text-xs font-bold text-white disabled:opacity-60"
+                  />
+                )}
+              </div>
+            )}
+
             {doneSummary.photoStatus === 'Pending' && (
               <button
                 type="button"

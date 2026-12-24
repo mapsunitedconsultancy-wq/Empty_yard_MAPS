@@ -17,6 +17,7 @@ export async function GET(
   const { number } = await context.params;
   const decoded = decodeURIComponent(number);
   const reprint = request.nextUrl.searchParams.get('reprint') === '1';
+  const download = request.nextUrl.searchParams.get('download') === '1';
 
   try {
     const data = await loadGateDocPdfData('eir', decoded, auth.email, reprint);
@@ -28,6 +29,7 @@ export async function GET(
       React.createElement(EirDocument, { data }),
       `EIR-${decoded}.pdf`,
       {
+        download,
         fallbackDoc: () =>
           React.createElement(EirDocument, {
             data: {
