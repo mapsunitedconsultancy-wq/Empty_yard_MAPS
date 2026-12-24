@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/enterprise-states';
 import { LocationChip } from '@/components/ui/location-chip';
 import { GradeChip, StatusChip } from '@/components/ui/status-chip';
+import { ZipDownloadButton } from '@/components/ui/zip-download-button';
 import { useDailyStock } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
@@ -357,14 +358,10 @@ function StockContent() {
                           {r.dwell_days_ist}d
                         </td>
                         <td className="px-3 py-2 text-right">
-                          <a
-                            href={`/api/docs/container-bundle/${encodeURIComponent(r.visit_id)}`}
-                            download
-                            title="Download 3 reports + all submitted photos as ZIP"
-                            className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] transition hover:border-[#E88B2A] hover:text-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                          >
-                            <Download className="h-3 w-3" /> ZIP
-                          </a>
+                          <ZipDownloadButton
+                            url={`/api/docs/container-bundle/${encodeURIComponent(r.visit_id)}`}
+                            fallbackFilename={`${r.container_no}_reports_and_photos.zip`}
+                          />
                         </td>
                       </tr>
                     ))}

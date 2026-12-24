@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
-  Download,
   Lock,
   Unlock,
 } from 'lucide-react';
@@ -14,6 +13,7 @@ import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { LocationChip } from '@/components/ui/location-chip';
 import { GradeChip, StatusChip } from '@/components/ui/status-chip';
+import { ZipDownloadButton } from '@/components/ui/zip-download-button';
 import { useContainerDetail } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo, validateIsoContainer } from '@/lib/domain/iso6346';
@@ -135,14 +135,13 @@ export default function ContainerDetailPage({
 
           <div className="flex flex-wrap items-center gap-2">
             {currentVisit && (
-              <a
-                href={`/api/docs/container-bundle/${encodeURIComponent(currentVisit.id as string)}`}
-                download
-                title="Download Survey Report, Gate Pass, EIR PDFs and all submitted photos as ZIP"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-3 text-xs font-semibold text-[#0A1628] transition hover:opacity-95"
-              >
-                <Download className="h-3.5 w-3.5" /> Download ZIP (Reports + Photos)
-              </a>
+              <ZipDownloadButton
+                url={`/api/docs/container-bundle/${encodeURIComponent(currentVisit.id as string)}`}
+                fallbackFilename={`${String(container.number)}_reports_and_photos.zip`}
+                label="Download ZIP (Reports + Photos)"
+                onError={(msg) => setActionNote(`ZIP error: ${msg}`)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-3 text-xs font-semibold text-[#0A1628] transition hover:opacity-95 disabled:opacity-50"
+              />
             )}
             {currentVisit && !currentVisit.out_at && (
               <button
@@ -440,13 +439,11 @@ export default function ContainerDetailPage({
                 <div className="flex items-center gap-2">
                   <GradeChip grade={v.grade as string | null} />
                   <StatusChip status={v.status as string} />
-                  <a
-                    href={`/api/docs/container-bundle/${encodeURIComponent(v.id as string)}`}
-                    download
-                    className="inline-flex items-center gap-1 rounded-md border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                  >
-                    <Download className="h-3 w-3" /> ZIP
-                  </a>
+                  <ZipDownloadButton
+                    url={`/api/docs/container-bundle/${encodeURIComponent(v.id as string)}`}
+                    fallbackFilename={`${String(container.number)}_reports_and_photos.zip`}
+                    onError={(msg) => setActionNote(`ZIP error: ${msg}`)}
+                  />
                 </div>
               </div>
             ))}

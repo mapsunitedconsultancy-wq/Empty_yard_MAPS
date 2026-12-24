@@ -763,6 +763,27 @@ export function useSurveysList(depotId: string | null) {
   });
 }
 
+export interface PhotoArchiveVisitRow {
+  visit_id: string;
+  container_no: string;
+  iso_code: string | null;
+  owner_name: string | null;
+  status: string;
+  grade: string | null;
+  photo_status: string;
+  slot_code: string | null;
+  tier: number | null;
+  in_at: string | null;
+  out_at: string | null;
+  photo_count: number;
+  has_survey: boolean;
+  has_gate_pass: boolean;
+  has_eir: boolean;
+  survey_number: string | null;
+  gate_pass_no: string | null;
+  eir_no: string | null;
+}
+
 export function usePhotoArchiveData(depotId: string | null) {
   return useQuery({
     queryKey: ['photo-archive', depotId],
@@ -770,7 +791,7 @@ export function usePhotoArchiveData(depotId: string | null) {
     staleTime: 15_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [archivesRes, exportsRes, pendingRes] = await Promise.all([
+      const [archivesRes, exportsRes, pendingRes, visitsRes] = await Promise.all([
         supabase
           .from('photo_archives')
           .select('id, visit_id, container_no, storage_path, photo_count, bytes, sha256, made_at, version')
@@ -787,22 +808,171 @@ export function usePhotoArchiveData(depotId: string | null) {
           .from('v_pending_photos')
           .select('*')
           .eq('depot_id', depotId!),
+        supabase
+          .from('container_visits')
+          .select(
+            'id, status, grade, photo_status, in_at, out_at, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name)), placements(tier, removed_at, slot:slots(code)), surveys(id, number, kind), gate_transactions(direction, gate_pass_no, eir_no)'
+          )
+          .eq('depot_id', depotId!)
+          .order('in_at', { ascending: false })
+          .limit(100),
       ]);
 
-      if (archivesRes.error) throw archivesRes.error;
-      if (exportsRes.error) throw exportsRes.error;
-      if (pendingRes.error) throw pendingRes.error;
+      // Gracefully tolerate individual read errors on optional worker tables so the main
+      // live container ZIP bundle list ALWAYS works.
+      const rawArchives = archivesRes.error ? [] : (archivesRes.data ?? []);
+      const rawExports = exportsRes.error ? [] : (exportsRes.data ?? []);
+      const rawPending = pendingRes.error ? [] : (pendingRes.data ?? []);
+      if (visitsRes.error) throw visitsRes.error;
+      const rawVisits = visitsRes.data ?? [];
+
+      // Collect photo counts across ALL visits (including pre-link owner_id = survey_id photos)
+      const visitIds = rawVisits.map((v) => String(v.id));
+      const surveyToVisit = new Map<string, string>();
+      for (const v of rawVisits) {
+        const svs = (v.surveys ?? []) as Array<{ id: string }>;
+        for (const sv of svs) {
+          surveyToVisit.set(sv.id, String(v.id));
+        }
+      }
+      const allSurveyIds = Array.from(surveyToVisit.keys());
+
+      const photoSets = new Map<string, Set<string>>();
+      const addPhoto = (visitId: string, photoId: string) => {
+        let s = photoSets.get(visitId);
+        if (!s) {
+          s = new Set<string>();
+          photoSets.set(visitId, s);
+        }
+        s.add(photoId);
+      };
+
+      if (visitIds.length > 0) {
+        const photoPromises = [
+          supabase
+            .from('photos')
+            .select('id, visit_id, owner_id')
+            .eq('depot_id', depotId!)
+            .eq('is_current', true)
+            .in('visit_id', visitIds),
+        ];
+        if (allSurveyIds.length > 0) {
+          photoPromises.push(
+            supabase
+              .from('photos')
+              .select('id, visit_id, owner_id')
+              .eq('depot_id', depotId!)
+              .eq('is_current', true)
+              .in('owner_id', allSurveyIds)
+          );
+        }
+        const photoResults = await Promise.all(photoPromises);
+        for (const pRes of photoResults) {
+          for (const ph of pRes.data ?? []) {
+            const pId = String(ph.id);
+            const vId = ph.visit_id ? String(ph.visit_id) : null;
+            const oId = ph.owner_id ? String(ph.owner_id) : null;
+            if (vId) addPhoto(vId, pId);
+            if (oId) {
+              const mapped = surveyToVisit.get(oId);
+              if (mapped) addPhoto(mapped, pId);
+            }
+          }
+        }
+      }
+
+      const visits: PhotoArchiveVisitRow[] = rawVisits.map((v) => {
+        const vId = String(v.id);
+        const containerObj = (Array.isArray(v.container) ? v.container[0] : v.container) as {
+          number?: string;
+          iso_code?: string | null;
+          owner?: { name?: string } | Array<{ name?: string }> | null;
+        } | null;
+        const ownerRel = containerObj?.owner;
+        const ownerObj = Array.isArray(ownerRel) ? ownerRel[0] : ownerRel;
+
+        const placements = (v.placements ?? []) as Array<{
+          tier?: number | null;
+          removed_at?: string | null;
+          slot?: { code?: string } | Array<{ code?: string }> | null;
+        }>;
+        const activePlacement = placements.find((p) => !p.removed_at) ?? null;
+        const slotRel = activePlacement?.slot;
+        const slotObj = Array.isArray(slotRel) ? slotRel[0] : slotRel;
+
+        const surveys = (v.surveys ?? []) as Array<{ id: string; number: string | null; kind: string }>;
+        const primarySurvey = surveys.find((s) => s.kind === 'gate_in') ?? surveys[0] ?? null;
+
+        const gts = (v.gate_transactions ?? []) as Array<{
+          direction: string;
+          gate_pass_no: string | null;
+          eir_no: string | null;
+        }>;
+        const gpTx = gts.find((t) => Boolean(t.gate_pass_no));
+        const eirTx = gts.find((t) => Boolean(t.eir_no));
+
+        return {
+          visit_id: vId,
+          container_no: containerObj?.number ?? '—',
+          iso_code: containerObj?.iso_code ?? null,
+          owner_name: ownerObj?.name ?? null,
+          status: String(v.status ?? ''),
+          grade: (v.grade as string | null) ?? null,
+          photo_status: String(v.photo_status ?? 'none'),
+          slot_code: slotObj?.code ?? null,
+          tier: activePlacement?.tier ?? null,
+          in_at: (v.in_at as string | null) ?? null,
+          out_at: (v.out_at as string | null) ?? null,
+          photo_count: photoSets.get(vId)?.size ?? 0,
+          has_survey: Boolean(primarySurvey),
+          has_gate_pass: Boolean(gpTx?.gate_pass_no),
+          has_eir: Boolean(eirTx?.eir_no),
+          survey_number: primarySurvey?.number ?? null,
+          gate_pass_no: gpTx?.gate_pass_no ?? null,
+          eir_no: eirTx?.eir_no ?? null,
+        };
+      });
 
       const archives = await Promise.all(
-        (archivesRes.data ?? []).map(async (row) => {
-          const { data } = await supabase.storage
-            .from('records')
-            .createSignedUrl(row.storage_path as string, 3600);
-          return { ...row, signed_url: data?.signedUrl ?? null };
+        rawArchives.map(async (row) => {
+          try {
+            const { data } = await supabase.storage
+              .from('records')
+              .createSignedUrl(row.storage_path as string, 3600);
+            return { ...row, signed_url: data?.signedUrl ?? null };
+          } catch {
+            return { ...row, signed_url: null };
+          }
+        })
+      );
+
+      const exportsWithUrls = await Promise.all(
+        rawExports.map(async (row) => {
+          const rawParts = Array.isArray(row.parts)
+            ? (row.parts as Array<{ path?: string; label?: string; bytes?: number }>)
+            : [];
+          const parts =
+            row.status === 'ready'
+              ? await Promise.all(
+                  rawParts.map(async (pt) => {
+                    if (!pt.path) return { ...pt, signed_url: null };
+                    try {
+                      const { data } = await supabase.storage
+                        .from('exports')
+                        .createSignedUrl(pt.path, 3600);
+                      return { ...pt, signed_url: data?.signedUrl ?? null };
+                    } catch {
+                      return { ...pt, signed_url: null };
+                    }
+                  })
+                )
+              : rawParts.map((pt) => ({ ...pt, signed_url: null }));
+          return { ...row, parts };
         })
       );
 
       return {
+        visits,
         archives: archives as Array<{
           id: string;
           visit_id: string;
@@ -815,11 +985,11 @@ export function usePhotoArchiveData(depotId: string | null) {
           version: number;
           signed_url: string | null;
         }>,
-        exports: (exportsRes.data ?? []) as Array<{
+        exports: exportsWithUrls as Array<{
           id: string;
           filters: Record<string, unknown>;
           status: string;
-          parts: Array<{ path?: string; label?: string; bytes?: number }>;
+          parts: Array<{ path?: string; label?: string; bytes?: number; signed_url: string | null }>;
           visit_count: number;
           photo_count: number;
           bytes: number;
@@ -827,7 +997,12 @@ export function usePhotoArchiveData(depotId: string | null) {
           expires_at: string;
           created_at: string;
         }>,
-        pendingPhotos: (pendingRes.data ?? []) as PendingPhotoRow[],
+        pendingPhotos: rawPending as PendingPhotoRow[],
+        warnings: [
+          archivesRes.error ? `photo_archives: ${archivesRes.error.message}` : null,
+          exportsRes.error ? `photo_exports: ${exportsRes.error.message}` : null,
+          pendingRes.error ? `v_pending_photos: ${pendingRes.error.message}` : null,
+        ].filter(Boolean) as string[],
       };
     },
   });
