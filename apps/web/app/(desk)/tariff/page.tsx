@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Edit3,
   GitCompare,
   History,
   Link2,
@@ -57,6 +58,7 @@ export default function TariffMasterPage() {
   const [showHistory, setShowHistory] = useState(false);
 
   // Matrix draft edits (keyed by chargeCode::slabFrom::sizeType -> rupees/days/pct string)
+  const [isEditingMatrix, setIsEditingMatrix] = useState(false);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [validFrom, setValidFrom] = useState(() => istDateKey());
   const [validTo, setValidTo] = useState('');
@@ -172,6 +174,7 @@ export default function TariffMasterPage() {
       queryClient.invalidateQueries({ queryKey: ['tariffs-data', activeDepotId] }),
       queryClient.invalidateQueries({ queryKey: ['gate-masters', activeDepotId] }),
       queryClient.invalidateQueries({ queryKey: ['masters-version', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['visit-charges'] }),
     ]);
   }
 
@@ -229,14 +232,22 @@ export default function TariffMasterPage() {
       }
 
       void drain();
-      const last = await waitForOutboxResult(cmdIds[cmdIds.length - 1]!, 15_000);
-      if (last?.state === 'needs_attention' || last?.state === 'rejected') {
-        setErrMsg(last.last_error ?? 'Server rejected one or more tariff rate rows.');
+      const results = await Promise.all(
+        cmdIds.map((id) => waitForOutboxResult(id, 15_000))
+      );
+      const failed = results.find(
+        (res) => res?.state === 'needs_attention' || res?.state === 'rejected'
+      );
+      if (failed) {
+        setErrMsg(failed.last_error ?? 'Server rejected one or more tariff rate rows.');
         return;
       }
 
       setDraftEdits({});
-      setNote(`Appended ${cmdIds.length} versioned rate row(s) to ${activeTariff.name} (past rates remain immutable for audit).`);
+      setIsEditingMatrix(false);
+      setNote(
+        `Updated ${cmdIds.length} charge head rate(s) in Supabase for ${activeTariff.name} — immediately active for Gate-In, Gate-Out & Invoices.`
+      );
       await refreshTariffs();
     } finally {
       setBusyKey(null);
@@ -255,6 +266,7 @@ export default function TariffMasterPage() {
       }
     }
     setDraftEdits(next);
+    setIsEditingMatrix(true);
     const srcName = tariffs.find((t) => t.id === sourceTariffId)?.name ?? 'source tariff';
     setNote(`Copied ${Object.keys(next).length} rate(s) from ${srcName}. Review and click Save Changes.`);
   }
@@ -299,6 +311,7 @@ export default function TariffMasterPage() {
         });
       }
       setDraftEdits(next);
+      setIsEditingMatrix(true);
       setNote(`Imported ${updated} cell(s) from CSV into draft edits. Review and click Save Changes.`);
     };
     reader.readAsText(file);
@@ -689,6 +702,7 @@ export default function TariffMasterPage() {
                         onClick={() => {
                           setSelectedId(t.id);
                           setDraftEdits({});
+                          setIsEditingMatrix(false);
                         }}
                         className={`cursor-pointer ${
                           isSel
@@ -962,11 +976,12 @@ export default function TariffMasterPage() {
                                 min={0}
                                 step="1"
                                 placeholder="—"
+                                disabled={!isEditingMatrix}
                                 value={getCellDisplay(activeTariff.id, row.chargeCode, row.slabFrom, col)}
                                 onChange={(e) =>
                                   setDraftEdits((prev) => ({ ...prev, [k]: e.target.value }))
                                 }
-                                className={`font-mono-code w-20 rounded border px-2 py-1 text-right tabular-nums focus:border-[#E88B2A] focus:outline-none dark:bg-slate-900 ${
+                                className={`font-mono-code w-20 rounded border px-2 py-1 text-right tabular-nums focus:border-[#E88B2A] focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-600 dark:bg-slate-900 dark:disabled:bg-slate-800/60 dark:disabled:text-slate-300 ${
                                   isDirty
                                     ? 'border-[#E88B2A] bg-amber-50 font-bold dark:bg-amber-950/40'
                                     : 'border-slate-200 bg-white dark:border-slate-700'
@@ -979,6 +994,58 @@ export default function TariffMasterPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Bottom Charge Heads Edit & Save Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2DBD0] bg-[#F9F7F3] px-4 py-3 text-xs dark:border-slate-700 dark:bg-slate-800/60">
+                <div className="text-slate-600 dark:text-slate-300">
+                  {isEditingMatrix ? (
+                    <span>
+                      Editing <strong>{activeTariff.name}</strong> ({dirtyCount} unsaved change{dirtyCount === 1 ? '' : 's'}) — saved rates immediately update Gate-In, Gate-Out &amp; Invoices.
+                    </span>
+                  ) : (
+                    <span>
+                      Click <strong>Edit Charge Heads</strong> to modify rates in <strong>{activeTariff.name}</strong> and sync immediately with Supabase.
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isEditingMatrix ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingMatrix(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 py-2 font-bold text-[#0A1628] hover:opacity-95"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" /> Edit Charge Heads
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftEdits({});
+                          setIsEditingMatrix(false);
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={dirtyCount === 0 || busyKey === 'save-matrix'}
+                        onClick={() => void handleSaveMatrix()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 py-2 font-bold text-[#0A1628] hover:opacity-95 disabled:opacity-45"
+                      >
+                        {busyKey === 'save-matrix' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        )}
+                        Save Changes to Supabase
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* Compare Drawer */}

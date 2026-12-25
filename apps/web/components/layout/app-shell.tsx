@@ -20,6 +20,7 @@ import {
   Database,
   Droplets,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   Globe,
   LayoutDashboard,
@@ -114,6 +115,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: 'REPORTS',
     items: [
       { label: 'Line Reports', href: '/reports', icon: BarChart3, live: true },
+      { label: 'LOLO Register', href: '/reports?report=lolo', icon: FileSpreadsheet, live: true },
       { label: 'Photo Archive', href: '/photo-archive', icon: ClipboardCheck, live: true },
       { label: 'Documents', href: '/documents', icon: FileText, live: true },
       { label: 'EDI', href: '/edi', icon: Network, live: true },

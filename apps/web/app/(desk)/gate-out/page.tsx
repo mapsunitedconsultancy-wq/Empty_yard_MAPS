@@ -395,11 +395,12 @@ function GateOutContent() {
     const sizeKey = String(selectedBox.size_ft ?? 20);
     const match =
       rates.find(
-        (r) =>
-          (r.size_type === sizeKey || r.size_type === selectedBox.iso_code) &&
-          r.tariff_party_id &&
-          r.tariff_party_id === selectedBox.owner_party_id
+        (r) => r.size_type === selectedBox.iso_code && r.tariff_party_id === selectedBox.owner_party_id
       ) ??
+      rates.find(
+        (r) => r.size_type === sizeKey && r.tariff_party_id === selectedBox.owner_party_id
+      ) ??
+      rates.find((r) => r.size_type === selectedBox.iso_code && !r.tariff_party_id) ??
       rates.find((r) => r.size_type === sizeKey && !r.tariff_party_id) ??
       rates.find((r) => r.size_type === 'ALL' || r.size_type === '*') ??
       rates[0];

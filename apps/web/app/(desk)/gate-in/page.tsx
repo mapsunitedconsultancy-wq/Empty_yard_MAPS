@@ -309,12 +309,9 @@ function GateInContent() {
     if (rates.length === 0) return null;
     const sizeKey = String(sizeFt);
     const matchingLine =
-      rates.find(
-        (r) =>
-          (r.size_type === sizeKey || r.size_type === isoCode) &&
-          r.tariff_party_id &&
-          r.tariff_party_id === ownerPartyId
-      ) ??
+      rates.find((r) => r.size_type === isoCode && r.tariff_party_id === ownerPartyId) ??
+      rates.find((r) => r.size_type === sizeKey && r.tariff_party_id === ownerPartyId) ??
+      rates.find((r) => r.size_type === isoCode && !r.tariff_party_id) ??
       rates.find((r) => r.size_type === sizeKey && !r.tariff_party_id) ??
       rates.find((r) => r.size_type === 'ALL' || r.size_type === '*') ??
       rates[0];
