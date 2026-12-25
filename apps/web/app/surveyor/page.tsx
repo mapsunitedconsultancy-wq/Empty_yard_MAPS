@@ -38,8 +38,13 @@ import {
   ROOF_SKIP_REASONS,
   type GatePhotoSlotSpec,
 } from '@/components/gate/camera-photo-studio';
+import {
+  MiniYardSlotPicker,
+  type SelectedYardSlot,
+} from '@/components/gate/mini-yard-slot-picker';
 import { useDepotSession, useSyncStatus } from '@/components/providers';
 import { SyncStatusPill } from '@/components/sync-status-pill';
+import { LocationChip } from '@/components/ui/location-chip';
 import { StatusChip } from '@/components/ui/status-chip';
 import { ZipDownloadButton } from '@/components/ui/zip-download-button';
 import {
@@ -53,7 +58,7 @@ import {
 } from '@/lib/data';
 import { formatIstDateTime, istDateKey } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo, validateIsoContainer } from '@/lib/domain/iso6346';
-import { suggestNextSlotTier } from '@/lib/domain/yard';
+import { suggestBestSlots } from '@/lib/domain/yard';
 import { isSurveyorOnlyRole } from '@/lib/domain/roles';
 import { SURVEYOR_I18N, type SurveyorLocale } from '@/lib/i18n/surveyor';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
@@ -314,11 +319,8 @@ export default function SurveyorPwaPage() {
   const [sendTo, setSendTo] = useState<'stack' | 'wash' | 'estimate' | 'pti'>('stack');
   const [remarks, setRemarks] = useState('');
 
-  // Step 5: Yard Grid Location (no GPS)
-  const [locBlockCode, setLocBlockCode] = useState('');
-  const [locBay, setLocBay] = useState(1);
-  const [locRow, setLocRow] = useState(1);
-  const [locTier, setLocTier] = useState(1);
+  // Step 5: Realtime Yard Map & Smart Slot Picker (same as Desk Gate-In)
+  const [selectedSlot, setSelectedSlot] = useState<SelectedYardSlot | null>(null);
 
   // Quick Survey state
   const [qsCondition, setQsCondition] = useState<'Sound' | 'Damaged'>('Sound');
@@ -420,44 +422,60 @@ export default function SurveyorPwaPage() {
     if (hit && !ownerPartyId) setOwnerPartyId(hit.party_id);
   }, [iso.ownerCode, mastersQuery.data?.ownerCodes, ownerPartyId]);
 
-  // Seed default Block pickers from live yard blocks
+  // Seed default Block picker for Mark Location from live yard blocks
   useEffect(() => {
     const first = blocks[0];
     if (!first) return;
-    if (!locBlockCode) setLocBlockCode(first.code);
     if (!markBlockCode) setMarkBlockCode(first.code);
-  }, [blocks, locBlockCode, markBlockCode]);
+  }, [blocks, markBlockCode]);
 
-  const activeLocBlock = useMemo(
-    () => blocks.find((b) => b.code === locBlockCode) ?? blocks[0] ?? null,
-    [blocks, locBlockCode]
-  );
   const activeMarkBlock = useMemo(
     () => blocks.find((b) => b.code === markBlockCode) ?? blocks[0] ?? null,
     [blocks, markBlockCode]
   );
 
-  const formattedLocCode = activeLocBlock
-    ? `${activeLocBlock.code}-${String(locBay).padStart(2, '0')}-${String(locRow).padStart(2, '0')}-${locTier}`
-    : '';
   const formattedMarkCode = activeMarkBlock
     ? `${activeMarkBlock.code}-${String(markBay).padStart(2, '0')}-${String(markRow).padStart(2, '0')}-${markTier}`
     : '';
 
-  const suggestedSlot = useMemo(() => {
-    if (slots.length === 0) return null;
-    return suggestNextSlotTier(
-      slots.map((s) => ({
-        slotCode: s.code,
-        sizeFt: s.size_ft as 20 | 40 | 45,
-        maxTiers: s.max_tiers,
-        blockedReason: s.blocked_reason,
-        occupiedTiers: s.tiers.map((x) => x.tier),
-        reservedTiers: s.reserved_tiers.map((r) => r.tier),
-      })),
-      sizeFt
-    );
-  }, [slots, sizeFt]);
+  const lineShortOrName = useMemo(() => {
+    const l = lines.find((x) => x.id === ownerPartyId);
+    return l?.short_name ?? l?.name ?? null;
+  }, [lines, ownerPartyId]);
+
+  const smartSuggestion = useMemo(
+    () =>
+      suggestBestSlots(slots, {
+        sizeFt,
+        lineName: lineShortOrName,
+        grade,
+        sendTo,
+        visitId,
+      }),
+    [slots, sizeFt, lineShortOrName, grade, sendTo, visitId]
+  );
+
+  // Auto-snap to primary suggestion when entering or when current slot is empty/wrong size
+  useEffect(() => {
+    const best = smartSuggestion.primary;
+    if (!best) return;
+    const currentRow = selectedSlot
+      ? slots.find((s) => s.slot_id === selectedSlot.slotId || s.code === selectedSlot.slotCode)
+      : null;
+    const sizeMatches =
+      currentRow &&
+      (sizeFt === currentRow.size_ft || (sizeFt === 45 && currentRow.size_ft === 40));
+    if (!selectedSlot || !currentRow || !sizeMatches) {
+      setSelectedSlot({
+        slotId: best.slotId,
+        slotCode: best.slotCode,
+        blockCode: best.blockCode,
+        bay: best.bay,
+        row: best.row,
+        tier: best.tier,
+      });
+    }
+  }, [smartSuggestion.primary, selectedSlot, slots, sizeFt]);
 
   const showToast = (kind: 'ok' | 'err', text: string) => {
     setToastMsg({ kind, text });
@@ -491,6 +509,7 @@ export default function SurveyorPwaPage() {
     setRoofSkipReason('');
     setCapturedPhotos({});
     setActivePhotoIdx(0);
+    setSelectedSlot(null);
     setQsCondition('Sound');
     setQsSeal('');
     setGiStep(1);
@@ -616,14 +635,16 @@ export default function SurveyorPwaPage() {
     }
 
     const sendToDesk = Boolean(opts.sendToDesk);
-    const baseSlotCode = activeLocBlock
-      ? `${activeLocBlock.code}-${String(locBay).padStart(2, '0')}-${String(locRow).padStart(2, '0')}`
-      : '';
-    const targetSlot = !sendToDesk ? slots.find((s) => s.code === baseSlotCode) : null;
+    const targetSlot =
+      !sendToDesk && selectedSlot
+        ? (slots.find(
+            (s) => s.slot_id === selectedSlot.slotId || s.code === selectedSlot.slotCode
+          ) ?? null)
+        : null;
     if (!sendToDesk && !targetSlot) {
       showToast(
         'err',
-        `Slot ${baseSlotCode || '(none)'} not found in yard layout — select a valid slot or Submit to Desk for Review.`
+        'Select a valid free yard slot on the map, or tap Submit to Desk.'
       );
       return;
     }
@@ -717,12 +738,13 @@ export default function SurveyorPwaPage() {
       // When "Submit to Desk for Review" is chosen, leave gate.in_complete for the desk so the desk
       // can review all prefilled surveyor details & photos, assign a slot, and issue the Gate Pass.
       if (activeVisitId && targetSlot && !sendToDesk) {
+        const chosenTier = selectedSlot?.tier ?? 1;
         const resCmdId = await syncSend(
           'yard.reserve_slot',
           {
             visit_id: activeVisitId,
             slot_id: targetSlot.slot_id,
-            tier: locTier,
+            tier: chosenTier,
             gate: gateName,
           },
           { depotId: activeDepotId, dependsOn: [surveyCmdId] }
@@ -732,7 +754,7 @@ export default function SurveyorPwaPage() {
           {
             visit_id: activeVisitId,
             slot_id: targetSlot.slot_id,
-            tier: locTier,
+            tier: chosenTier,
           },
           { depotId: activeDepotId, dependsOn: [resCmdId] }
         );
@@ -761,7 +783,10 @@ export default function SurveyorPwaPage() {
         containerNo: iso.normalized,
         grade: finalGrade,
         condition: finalRemarks || 'Sound, no damage found',
-        slotLabel: sendToDesk || !targetSlot ? 'Sent to Desk for Review' : formattedLocCode,
+        slotLabel:
+          sendToDesk || !selectedSlot
+            ? 'Sent to Desk for Review'
+            : `${selectedSlot.slotCode}-${selectedSlot.tier}`,
         photoStatus: isPending ? 'Pending' : 'Complete',
         surveyType: opts.quick ? 'quick' : 'full',
         visitId: activeVisitId,
@@ -780,6 +805,7 @@ export default function SurveyorPwaPage() {
         queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['pending-photos', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard-details', activeDepotId] }),
       ]);
@@ -1801,86 +1827,32 @@ export default function SurveyorPwaPage() {
 
             {giStep === 5 && (
               <div className="space-y-3 rounded-2xl border border-[#E2DBD0] bg-white p-4 text-xs">
-                <div className="text-sm font-bold">5. Yard Location (No GPS · Grid Pick)</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold">5. Yard Location Assignment</div>
+                  <LocationChip
+                    slotCode={selectedSlot?.slotCode ?? null}
+                    tier={selectedSlot?.tier ?? null}
+                    size="md"
+                  />
+                </div>
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
-                  Pick a free yard slot to issue Gate Pass immediately, or <strong>Submit to Desk</strong> for slot assignment &amp; Gate Pass printing at Desk.
+                  Pick a free yard slot on the live map below to issue Gate Pass immediately, or <strong>Submit to Desk</strong> for slot assignment &amp; Gate Pass printing at Desk.
                 </div>
 
-                {activeLocBlock && (
-                  <>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      <select
-                        value={locBlockCode}
-                        onChange={(e) => {
-                          setLocBlockCode(e.target.value);
-                          setLocBay(1);
-                          setLocRow(1);
-                          setLocTier(1);
-                        }}
-                        className="h-10 rounded-lg border border-slate-300 bg-white px-1.5 font-mono-code font-semibold"
-                      >
-                        {blocks.map((b) => (
-                          <option key={b.id} value={b.code}>
-                            Blk {b.code}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={locBay}
-                        onChange={(e) => setLocBay(Number(e.target.value))}
-                        className="h-10 rounded-lg border border-slate-300 bg-white px-1 font-mono-code"
-                      >
-                        {Array.from({ length: activeLocBlock.bays_count }, (_, i) => i + 1).map((n) => (
-                          <option key={n} value={n}>
-                            B{String(n).padStart(2, '0')}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={locRow}
-                        onChange={(e) => setLocRow(Number(e.target.value))}
-                        className="h-10 rounded-lg border border-slate-300 bg-white px-1 font-mono-code"
-                      >
-                        {Array.from({ length: activeLocBlock.rows_count }, (_, i) => i + 1).map((n) => (
-                          <option key={n} value={n}>
-                            R{String(n).padStart(2, '0')}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={locTier}
-                        onChange={(e) => setLocTier(Number(e.target.value))}
-                        className="h-10 rounded-lg border border-slate-300 bg-white px-1 font-mono-code"
-                      >
-                        {Array.from({ length: activeLocBlock.max_tiers || 2 }, (_, i) => i + 1).map((n) => (
-                          <option key={n} value={n}>
-                            T{n}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {suggestedSlot && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const parts = suggestedSlot.slotCode.split('-');
-                          if (parts[0]) setLocBlockCode(parts[0]);
-                          if (parts[1]) setLocBay(Number(parts[1]));
-                          if (parts[2]) setLocRow(Number(parts[2]));
-                          setLocTier(suggestedSlot.tier);
-                        }}
-                        className="w-full rounded-xl border border-amber-300 bg-amber-50 py-2 text-[11px] font-semibold text-amber-900"
-                      >
-                        Use suggested free slot: {suggestedSlot.slotCode}-{suggestedSlot.tier}
-                      </button>
-                    )}
-                    <div className="rounded-xl border border-amber-300 bg-amber-50/70 py-2.5 text-center font-mono-code text-base font-bold">
-                      {formattedLocCode}
-                    </div>
-                  </>
-                )}
+                <MiniYardSlotPicker
+                  blocks={blocks}
+                  slots={slots}
+                  sizeFt={sizeFt}
+                  lineName={lineShortOrName}
+                  grade={grade}
+                  sendTo={sendTo}
+                  visitId={visitId}
+                  containerNo={containerNo ? formatContainerNo(containerNo) : undefined}
+                  value={selectedSlot}
+                  onChange={setSelectedSlot}
+                />
 
-                <div className="space-y-2">
+                <div className="space-y-2 pt-1">
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -1900,7 +1872,7 @@ export default function SurveyorPwaPage() {
                   </div>
                   <button
                     type="button"
-                    disabled={submitting || !activeLocBlock}
+                    disabled={submitting || !selectedSlot}
                     onClick={() => void handleSubmitGateIn({ quick: false, sendToDesk: false })}
                     className="h-11 w-full rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
                   >
