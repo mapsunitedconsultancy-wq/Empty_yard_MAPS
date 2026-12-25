@@ -127,18 +127,21 @@ describe('PDF Print Engine (mm-exact A4 templates)', () => {
     }
   });
 
-  it('renders Gate Pass (driver_only & two_per_a4) on exactly 1 A4 page', async () => {
+  it('renders Gate Pass strictly in A5 Horizontal (1 page driver_only, 2 pages two_per_a4)', async () => {
     const bufSingle = await renderToBuffer(
       <GatePassDocument data={SAMPLE_GATE_DOC} copies="driver_only" />
     );
     expect(bufSingle.subarray(0, 5).toString()).toBe('%PDF-');
     expect(countPdfPages(bufSingle)).toBe(1);
+    const pdfSingleText = bufSingle.toString('latin1');
+    expect(pdfSingleText).toContain('595.2');
+    expect(pdfSingleText).toContain('419.5');
 
     const bufTwo = await renderToBuffer(
       <GatePassDocument data={{ ...SAMPLE_GATE_DOC, reprint: true }} copies="two_per_a4" />
     );
     expect(bufTwo.subarray(0, 5).toString()).toBe('%PDF-');
-    expect(countPdfPages(bufTwo)).toBe(1);
+    expect(countPdfPages(bufTwo)).toBe(2);
   });
 
   it('renders EIR on 1 page for <=6 damages and 2 pages for >6 damages', async () => {

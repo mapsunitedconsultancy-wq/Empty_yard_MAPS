@@ -26,6 +26,7 @@ export const mm = (n: number): number => n * MM_TO_PT;
 
 export const A4_PORTRAIT: [number, number] = [mm(210), mm(297)];
 export const A4_LANDSCAPE: [number, number] = [mm(297), mm(210)];
+export const A5_LANDSCAPE: [number, number] = [mm(210), mm(148)];
 
 export const COLORS = {
   navy: '#0A1628',

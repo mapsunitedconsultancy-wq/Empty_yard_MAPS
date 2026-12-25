@@ -47,6 +47,14 @@ export function patchQueryCacheFromEvent(
     case 'slot.reserved':
     case 'slot.released':
       void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
+      break;
+    case 'container.gated_in':
+      void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
       break;
     case 'layout.activated':
       void queryClient.invalidateQueries({ queryKey: ['yard-layout-geometry', depotId] });

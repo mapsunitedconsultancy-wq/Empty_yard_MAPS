@@ -1,10 +1,10 @@
 // Gate Pass IN / OUT PDF template (ALWAYS separate from EIR — P1 rule).
-// Default: driver_only (top half of A4, 210 x 145 mm). Setting: two_per_a4 with 6 mm tear band.
+// Strictly A5 Horizontal (210 x 148 mm). driver_only = 1 A5 page; two_per_a4 = 2 A5 pages (Driver + Gate copy).
 
 import { Document, Page, Text, View } from '@react-pdf/renderer';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import {
-  A4_PORTRAIT,
+  A5_LANDSCAPE,
   Barcode128,
   ChargeLine,
   COLORS,
@@ -39,8 +39,8 @@ function GatePassCopy({
     <View
       style={{
         width: mm(210),
-        height: mm(145),
-        padding: mm(8),
+        height: mm(148),
+        padding: mm(6),
         justifyContent: 'space-between',
       }}
     >
@@ -204,32 +204,14 @@ export function GatePassDocument({
   ensurePdfFonts();
   return (
     <Document title={`Gate Pass ${safeText(data.gatePassNo)}`}>
-      <Page size={A4_PORTRAIT} style={{ fontFamily: 'Inter', backgroundColor: COLORS.white }}>
+      <Page size={A5_LANDSCAPE} style={{ fontFamily: 'Inter', backgroundColor: COLORS.white }}>
         <GatePassCopy data={data} copyLabel="DRIVER COPY" />
-
-        {copies === 'two_per_a4' && (
-          <>
-            {/* 6 mm tear band */}
-            <View
-              style={{
-                width: mm(210),
-                height: mm(6),
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                paddingHorizontal: mm(8),
-              }}
-            >
-              <View style={{ flex: 1, borderTopWidth: 0.6, borderTopColor: COLORS.slateLight, borderStyle: 'dashed' }} />
-              <Text style={{ fontSize: 7, fontFamily: 'Inter', color: COLORS.slateMid, marginHorizontal: mm(3) }}>
-                Tear here · 2 Gate Passes per A4
-              </Text>
-              <View style={{ flex: 1, borderTopWidth: 0.6, borderTopColor: COLORS.slateLight, borderStyle: 'dashed' }} />
-            </View>
-            <GatePassCopy data={data} copyLabel="GATE COPY" />
-          </>
-        )}
       </Page>
+      {copies === 'two_per_a4' && (
+        <Page size={A5_LANDSCAPE} style={{ fontFamily: 'Inter', backgroundColor: COLORS.white }}>
+          <GatePassCopy data={data} copyLabel="GATE COPY" />
+        </Page>
+      )}
     </Document>
   );
 }

@@ -315,7 +315,6 @@ export default function SurveyorPwaPage() {
   const [remarks, setRemarks] = useState('');
 
   // Step 5: Yard Grid Location (no GPS)
-  const [placeLater, setPlaceLater] = useState(false);
   const [locBlockCode, setLocBlockCode] = useState('');
   const [locBay, setLocBay] = useState(1);
   const [locRow, setLocRow] = useState(1);
@@ -324,7 +323,6 @@ export default function SurveyorPwaPage() {
   // Quick Survey state
   const [qsCondition, setQsCondition] = useState<'Sound' | 'Damaged'>('Sound');
   const [qsSeal, setQsSeal] = useState('');
-  const [qsPlaceLater, setQsPlaceLater] = useState(true);
 
   // Gate-Out / Re-inspection / PTI state
   const [selectedStockVisitId, setSelectedStockVisitId] = useState('');
@@ -493,10 +491,8 @@ export default function SurveyorPwaPage() {
     setRoofSkipReason('');
     setCapturedPhotos({});
     setActivePhotoIdx(0);
-    setPlaceLater(false);
     setQsCondition('Sound');
     setQsSeal('');
-    setQsPlaceLater(true);
     setGiStep(1);
     setScreen(opts?.quick ? 'quick-survey' : 'gate-in');
   };
@@ -608,7 +604,7 @@ export default function SurveyorPwaPage() {
   }
 
   // Full Gate-In + Survey submission (offline-safe chained commands)
-  async function handleSubmitGateIn(opts: { quick: boolean }) {
+  async function handleSubmitGateIn(opts: { quick: boolean; sendToDesk?: boolean }) {
     if (!activeDepotId) {
       showToast('err', 'Sign in first before submitting.');
       return;
@@ -616,6 +612,19 @@ export default function SurveyorPwaPage() {
     if (!iso.valid) {
       showToast('err', iso.message);
       if (!opts.quick) setGiStep(1);
+      return;
+    }
+
+    const sendToDesk = Boolean(opts.sendToDesk);
+    const baseSlotCode = activeLocBlock
+      ? `${activeLocBlock.code}-${String(locBay).padStart(2, '0')}-${String(locRow).padStart(2, '0')}`
+      : '';
+    const targetSlot = !sendToDesk ? slots.find((s) => s.code === baseSlotCode) : null;
+    if (!sendToDesk && !targetSlot) {
+      showToast(
+        'err',
+        `Slot ${baseSlotCode || '(none)'} not found in yard layout — select a valid slot or Submit to Desk for Review.`
+      );
       return;
     }
 
@@ -700,20 +709,14 @@ export default function SurveyorPwaPage() {
         await releaseSurveyPhotos(surveyId, null);
       }
 
-      const usePlaceLater = opts.quick ? qsPlaceLater : placeLater;
-      const baseSlotCode = activeLocBlock
-        ? `${activeLocBlock.code}-${String(locBay).padStart(2, '0')}-${String(locRow).padStart(2, '0')}`
-        : '';
-      const targetSlot = !usePlaceLater ? slots.find((s) => s.code === baseSlotCode) : null;
-
       let gatePassNo: string | null = null;
       let eirNo: string | null = null;
       let pendingDocs = false;
       let completeCmdId: string | null = null;
 
-      // When "Place later" is chosen, leave gate.in_complete for the desk so the desk can
-      // verify all prefilled surveyor details, assign a slot, and issue the Gate Pass.
-      if (activeVisitId && targetSlot) {
+      // When "Submit to Desk for Review" is chosen, leave gate.in_complete for the desk so the desk
+      // can review all prefilled surveyor details & photos, assign a slot, and issue the Gate Pass.
+      if (activeVisitId && targetSlot && !sendToDesk) {
         const resCmdId = await syncSend(
           'yard.reserve_slot',
           {
@@ -758,13 +761,13 @@ export default function SurveyorPwaPage() {
         containerNo: iso.normalized,
         grade: finalGrade,
         condition: finalRemarks || 'Sound, no damage found',
-        slotLabel: usePlaceLater || !targetSlot ? 'Place later (sent to desk)' : formattedLocCode,
+        slotLabel: sendToDesk || !targetSlot ? 'Sent to Desk for Review' : formattedLocCode,
         photoStatus: isPending ? 'Pending' : 'Complete',
         surveyType: opts.quick ? 'quick' : 'full',
         visitId: activeVisitId,
         timestampIso: new Date().toISOString(),
         syncedLabel: serverSurveyNo ? 'Uploaded' : activeVisitId ? 'Uploading…' : 'Saved offline — will sync',
-        sentToDesk: usePlaceLater || !targetSlot,
+        sentToDesk: sendToDesk || !targetSlot,
         gatePassNo,
         eirNo,
         pendingDocs,
@@ -1799,20 +1802,11 @@ export default function SurveyorPwaPage() {
             {giStep === 5 && (
               <div className="space-y-3 rounded-2xl border border-[#E2DBD0] bg-white p-4 text-xs">
                 <div className="text-sm font-bold">5. Yard Location (No GPS · Grid Pick)</div>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <span className="font-semibold">
-                    {placeLater ? 'Place later (desk/ECH assigns)' : formattedLocCode || 'Choose slot'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPlaceLater((v) => !v)}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold"
-                  >
-                    {placeLater ? 'Pick slot' : 'Place later'}
-                  </button>
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
+                  Pick a free yard slot to issue Gate Pass immediately, or <strong>Submit to Desk</strong> for slot assignment &amp; Gate Pass printing at Desk.
                 </div>
 
-                {!placeLater && activeLocBlock && (
+                {activeLocBlock && (
                   <>
                     <div className="grid grid-cols-4 gap-1.5">
                       <select
@@ -1886,21 +1880,31 @@ export default function SurveyorPwaPage() {
                   </>
                 )}
 
-                <div className="flex gap-2">
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setGiStep(4)}
+                      className="h-11 rounded-xl border border-slate-300 px-4 font-semibold"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleSubmitGateIn({ quick: false, sendToDesk: true })}
+                      className="h-11 flex-1 rounded-xl border border-[#0A1628] bg-white font-bold text-[#0A1628] disabled:opacity-50"
+                    >
+                      {submitting ? 'Submitting…' : 'Submit to Desk'}
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setGiStep(4)}
-                    className="h-11 flex-1 rounded-xl border border-slate-300 font-semibold"
+                    disabled={submitting || !activeLocBlock}
+                    onClick={() => void handleSubmitGateIn({ quick: false, sendToDesk: false })}
+                    className="h-11 w-full rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
                   >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleSubmitGateIn({ quick: false })}
-                    className="h-11 flex-1 rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
-                  >
-                    {submitting ? 'Saving…' : 'Submit Gate-In'}
+                    {submitting ? 'Saving…' : 'Assign Slot & Issue Gate Pass'}
                   </button>
                 </div>
               </div>
@@ -2005,25 +2009,16 @@ export default function SurveyorPwaPage() {
                 className="h-10 rounded-xl border border-slate-300 px-2.5"
               />
             </div>
-            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-              <span className="font-semibold">
-                Location: {qsPlaceLater ? 'Place later' : formattedLocCode}
-              </span>
-              <button
-                type="button"
-                onClick={() => setQsPlaceLater((v) => !v)}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold"
-              >
-                {qsPlaceLater ? 'Pick slot' : 'Place later'}
-              </button>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
+              Quick Survey sends the container directly to the Desk queue for Yard Slot assignment &amp; Gate Pass printing.
             </div>
             <button
               type="button"
               disabled={submitting}
-              onClick={() => void handleSubmitGateIn({ quick: true })}
+              onClick={() => void handleSubmitGateIn({ quick: true, sendToDesk: true })}
               className="h-12 w-full rounded-xl bg-[#E88B2A] text-sm font-bold text-[#0A1628] disabled:opacity-50"
             >
-              {submitting ? 'Submitting…' : 'Submit Quick Survey'}
+              {submitting ? 'Submitting…' : 'Submit Quick Survey to Desk'}
             </button>
           </div>
         )}

@@ -24,6 +24,10 @@ import {
   type ContainerFace,
   type DiagramDamagePoint,
 } from '@/components/gate/container-diagram';
+import {
+  MiniYardSlotPicker,
+  type SelectedYardSlot,
+} from '@/components/gate/mini-yard-slot-picker';
 import { useDepotSession } from '@/components/providers';
 import { ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { LocationChip } from '@/components/ui/location-chip';
@@ -35,13 +39,14 @@ import {
   useGateQueue,
   usePendingSurveyorVisits,
   usePreAdvices,
-  useSlotStack,
   useVisitGateInPrefill,
+  useYardMapData,
 } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo, validateIsoContainer } from '@/lib/domain/iso6346';
 import { computeLineGstPaise, formatInrFromPaise } from '@/lib/domain/money';
-import { suggestNextSlotTier } from '@/lib/domain/yard';
+import { normalizePhotoAngle } from '@/lib/domain/photo-angles';
+import { suggestBestSlots } from '@/lib/domain/yard';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import {
   captureAndStorePhoto,
@@ -109,7 +114,7 @@ function GateInContent() {
   const paQuery = usePreAdvices(activeDepotId);
   const queueQuery = useGateQueue(activeDepotId);
   const pendingSurveyorQuery = usePendingSurveyorVisits(activeDepotId);
-  const slotsQuery = useSlotStack(activeDepotId);
+  const yardMapQuery = useYardMapData(activeDepotId);
 
   const formRef = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<number>(1);
@@ -180,10 +185,9 @@ function GateInContent() {
     };
   }, []);
 
-  // Step 5 — Yard Location & LOLO
-  const [placeLater, setPlaceLater] = useState(false);
-  const [selectedSlotCode, setSelectedSlotCode] = useState('');
-  const [selectedTier, setSelectedTier] = useState(1);
+  // Step 5 — Yard Location & LOLO (Zero Unplaced: always assigns a real slot)
+  const [selectedSlot, setSelectedSlot] = useState<SelectedYardSlot | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<{ url: string; label: string } | null>(null);
   const [paymentMode, setPaymentMode] = useState<'line' | 'cash' | 'upi' | 'card'>('line');
   const [paymentRef, setPaymentRef] = useState('');
 
@@ -256,37 +260,48 @@ function GateInContent() {
 
   const selectedTypeObj = masters?.containerTypes.find((t) => t.iso_code === isoCode);
   const sizeFt = (selectedTypeObj?.size_ft ?? 20) as 20 | 40 | 45;
+  const lineShortOrName = useMemo(() => {
+    const l = lines.find((x) => x.id === ownerPartyId);
+    return l?.short_name ?? l?.name ?? null;
+  }, [lines, ownerPartyId]);
 
-  // Smart free-slot suggestion (never suggests occupied slots)
-  const freeMatchingSlots = useMemo(
+  const mapBlocks = useMemo(() => yardMapQuery.data?.blocks ?? [], [yardMapQuery.data?.blocks]);
+  const mapSlots = useMemo(() => yardMapQuery.data?.slots ?? [], [yardMapQuery.data?.slots]);
+
+  // Smart free-slot suggestion (Realtime, never suggests occupied/blocked/wrong-size slots)
+  const smartSuggestion = useMemo(
     () =>
-      (slotsQuery.data ?? []).filter(
-        (s) => s.free_to_pick && s.size_ft === sizeFt && !s.blocked_reason
-      ),
-    [slotsQuery.data, sizeFt]
+      suggestBestSlots(mapSlots, {
+        sizeFt,
+        lineName: lineShortOrName,
+        grade,
+        sendTo,
+        visitId: visitId || null,
+      }),
+    [mapSlots, sizeFt, lineShortOrName, grade, sendTo, visitId]
   );
 
-  const suggestedSlot = useMemo(() => {
-    const raw = slotsQuery.data ?? [];
-    return suggestNextSlotTier(
-      raw.map((s) => ({
-        slotCode: s.code,
-        sizeFt: s.size_ft as 20 | 40 | 45,
-        maxTiers: s.max_tiers,
-        blockedReason: s.blocked_reason,
-        occupiedTiers: s.tiers.map((t) => t.tier),
-        reservedTiers: s.reserved_tiers.map((r) => r.tier),
-      })),
-      sizeFt
-    );
-  }, [slotsQuery.data, sizeFt]);
-
+  // Auto-snap to primary suggestion when entering or when current slot is empty/wrong size
   useEffect(() => {
-    if (!placeLater && !selectedSlotCode && suggestedSlot) {
-      setSelectedSlotCode(suggestedSlot.slotCode);
-      setSelectedTier(suggestedSlot.tier);
+    const best = smartSuggestion.primary;
+    if (!best) return;
+    const currentRow = selectedSlot
+      ? mapSlots.find((s) => s.slot_id === selectedSlot.slotId || s.code === selectedSlot.slotCode)
+      : null;
+    const sizeMatches =
+      currentRow &&
+      (sizeFt === currentRow.size_ft || (sizeFt === 45 && currentRow.size_ft === 40));
+    if (!selectedSlot || !currentRow || !sizeMatches) {
+      setSelectedSlot({
+        slotId: best.slotId,
+        slotCode: best.slotCode,
+        blockCode: best.blockCode,
+        bay: best.bay,
+        row: best.row,
+        tier: best.tier,
+      });
     }
-  }, [placeLater, selectedSlotCode, suggestedSlot]);
+  }, [smartSuggestion.primary, selectedSlot, mapSlots, sizeFt]);
 
   // Live LOLO Handling Charge lookup from real Postgres tariff_rates
   const loloPreview = useMemo(() => {
@@ -377,15 +392,37 @@ function GateInContent() {
       }))
     );
 
+    // Populate surveyor-captured photos directly into CameraPhotoStudio & Step 5 preview
+    if (p.photos.length > 0) {
+      setCapturedPhotos(
+        p.photos.map((ph) => {
+          const norm = normalizePhotoAngle(ph.slotCode);
+          const matchedSpec =
+            photoSlots.find((s) => normalizePhotoAngle(s.code) === norm) ??
+            photoSlots.find((s) => s.code.toUpperCase() === ph.slotCode.toUpperCase());
+          return {
+            photoId: ph.photoId,
+            slotCode: matchedSpec?.code ?? norm,
+            slotLabel: matchedSpec?.label ?? ph.slotCode,
+            url: ph.signedUrl,
+            bytes: ph.bytes,
+            sha256: ph.sha256,
+            takenAt: ph.takenAt,
+            source: ph.source,
+          };
+        })
+      );
+    }
+
     setStep1Done(true);
     setStep2Done(true);
     setStep3Done(Boolean(p.survey));
     setPhotosSkippedLater(p.photo_count < totalPhotoSlots);
     setStep(5);
     setInfoMsg(
-      `Loaded surveyor Gate-In for ${formatContainerNo(p.container_no)}${p.survey?.number ? ` (${p.survey.number})` : ''} — ${p.photo_count} photo(s) uploaded. Review any step, assign a slot, and issue Gate Pass.`
+      `Loaded surveyor Gate-In for ${formatContainerNo(p.container_no)}${p.survey?.number ? ` (${p.survey.number})` : ''} — ${p.photo_count} photo(s) uploaded. Review photos/details, pick a yard slot, and issue Gate Pass.`
     );
-  }, [prefillQuery.data, totalPhotoSlots]);
+  }, [prefillQuery.data, totalPhotoSlots, photoSlots]);
 
   const pendingSurveyorVisits = pendingSurveyorQuery.data ?? [];
 
@@ -406,7 +443,11 @@ function GateInContent() {
   }, [capturedPhotos, photoSlots, roofSkipReason, remotePhotoCount]);
 
   const allPhotosDone = capturedStandardCount >= totalPhotoSlots;
-  const canSaveGateIn = iso.valid && Boolean(truckNo.trim());
+  const selectedSlotObj = selectedSlot
+    ? mapSlots.find((s) => s.slot_id === selectedSlot.slotId || s.code === selectedSlot.slotCode) ?? null
+    : null;
+  const canSaveGateIn = iso.valid && Boolean(truckNo.trim()) && Boolean(selectedSlotObj);
+  const canSubmitToDesk = iso.valid && Boolean(truckNo.trim());
 
   // Poll outbox + DB when Gate-In completion is still syncing so Gate Pass/EIR download links unlock automatically
   useEffect(() => {
@@ -646,7 +687,9 @@ function GateInContent() {
     } catch {
       // ignore local cleanup failure
     }
-    URL.revokeObjectURL(photo.url);
+    if (photo.url.startsWith('blob:')) {
+      URL.revokeObjectURL(photo.url);
+    }
     photoUrlsRef.current = photoUrlsRef.current.filter((u) => u !== photo.url);
     setCapturedPhotos((prev) => prev.filter((p) => p.photoId !== photo.photoId));
   }
@@ -792,34 +835,19 @@ function GateInContent() {
         return;
       }
 
-      // 3) Optional slot reservation (skipped cleanly when "Place later" is enabled)
-      const targetSlot = placeLater
-        ? undefined
-        : (slotsQuery.data ?? []).find((s) => s.code === selectedSlotCode);
-
-      if (targetSlot) {
-        const reserveCmdId = await syncSend(
-          'yard.reserve_slot',
-          {
-            visit_id: activeVisitId,
-            slot_id: targetSlot.slot_id,
-            tier: selectedTier,
-            gate,
-          },
-          {
-            depotId: activeDepotId,
-            dependsOn: dependsOnForComplete ? [dependsOnForComplete] : [],
-          }
-        );
-        dependsOnForComplete = reserveCmdId;
+      // 3) Strict slot assignment (never unplaced when completing Gate-In)
+      if (!selectedSlotObj || !selectedSlot) {
+        setStep(5);
+        setErrorMsg('Please select a valid yard slot before issuing the Gate Pass.');
+        return;
       }
 
       // 4) Complete Gate In — CRITICAL: omit payment_mode completely for monthly/line billing
       //    because Postgres checks `if v_p ? 'payment_mode'`, which is TRUE for JSON `null`!
       const completePayload: Record<string, unknown> = {
         visit_id: activeVisitId,
-        slot_id: targetSlot?.slot_id ?? null,
-        tier: targetSlot ? selectedTier : 1,
+        slot_id: selectedSlotObj.slot_id,
+        tier: selectedSlot.tier,
         party_id: fromPartyId || null,
       };
       if (paymentMode !== 'line') {
@@ -860,12 +888,15 @@ function GateInContent() {
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] });
       void queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] });
       void queryClient.invalidateQueries({ queryKey: ['pre-advices', activeDepotId] });
+      void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] });
+      void queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] });
+      void queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] });
 
       setCompleted({
         visitId: activeVisitId,
         containerNo: iso.normalized,
-        slotCode: targetSlot?.code ?? null,
-        tier: targetSlot ? selectedTier : null,
+        slotCode: selectedSlotObj.code,
+        tier: selectedSlot.tier,
         gatePassNo: gpNo,
         eirNo,
         receiptNo,
@@ -915,9 +946,7 @@ function GateInContent() {
     setPhotosSkippedLater(false);
     setRoofSkipReason('');
     setSurveyMode('full');
-    setPlaceLater(false);
-    setSelectedSlotCode('');
-    setSelectedTier(1);
+    setSelectedSlot(null);
     setPaymentMode('line');
     setPaymentRef('');
     setErrorMsg(null);
@@ -936,11 +965,6 @@ function GateInContent() {
 
   const lineName = lines.find((l) => l.id === ownerPartyId)?.name ?? '—';
   const fromName = customers.find((c) => c.id === fromPartyId)?.name ?? '—';
-  const chosenSlotDisplay = placeLater
-    ? 'Place later'
-    : selectedSlotCode
-      ? `${selectedSlotCode}-${selectedTier}`
-      : null;
 
   const stepItems = [
     { n: 1, label: 'Container', done: step1Done && iso.valid },
@@ -1300,7 +1324,7 @@ function GateInContent() {
                         value={isoCode}
                         onChange={(e) => {
                           setIsoCode(e.target.value);
-                          setSelectedSlotCode('');
+                          setSelectedSlot(null);
                         }}
                         className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"
                       >
@@ -1793,74 +1817,66 @@ function GateInContent() {
                       5. Yard Location Assignment &amp; LOLO
                     </h2>
                     <LocationChip
-                      slotCode={placeLater ? null : selectedSlotCode || null}
-                      tier={placeLater ? null : selectedTier}
+                      slotCode={selectedSlot?.slotCode ?? null}
+                      tier={selectedSlot?.tier ?? null}
                       size="md"
                     />
                   </div>
 
-                  {/* Smart Slot + Place Later */}
-                  <div className="space-y-3 rounded-xl border border-[#E2DBD0] bg-[#F9F7F3] p-3.5 dark:border-slate-700 dark:bg-slate-800/60">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-[#0A1628] dark:text-slate-100">
-                        <input
-                          type="checkbox"
-                          checked={placeLater}
-                          onChange={(e) => setPlaceLater(e.target.checked)}
-                          className="accent-[#E88B2A]"
-                        />
-                        Place later (still issues Gate Pass &amp; EIR now)
-                      </label>
-                      {suggestedSlot && !placeLater && (
+                  {/* Surveyor Captured Photos Preview (if any) */}
+                  {capturedPhotos.length > 0 && (
+                    <div className="rounded-xl border border-[#E2DBD0] bg-[#F9F7F3] p-3.5 dark:border-slate-700 dark:bg-slate-800/60">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="font-semibold text-[#0A1628] dark:text-slate-100">
+                          Surveyor &amp; Gate Photos ({capturedPhotos.length}/{totalPhotoSlots})
+                        </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedSlotCode(suggestedSlot.slotCode);
-                            setSelectedTier(suggestedSlot.tier);
-                          }}
-                          className="rounded border border-[#E88B2A]/60 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B5630F] hover:bg-amber-50 dark:bg-slate-900 dark:text-[#E88B2A]"
+                          onClick={() => setStep(3)}
+                          className="text-[11px] font-semibold text-[#E88B2A] hover:underline"
                         >
-                          Use Suggested: {suggestedSlot.slotCode}-{suggestedSlot.tier}
+                          Open Photo Studio →
                         </button>
-                      )}
-                    </div>
-
-                    {!placeLater && (
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div>
-                          <label className="mb-1 block text-slate-500">Target Slot ({sizeFt} ft)</label>
-                          <select
-                            value={selectedSlotCode}
-                            onChange={(e) => {
-                              const code = e.target.value;
-                              setSelectedSlotCode(code);
-                              const slot = freeMatchingSlots.find((s) => s.code === code);
-                              if (slot) setSelectedTier(Math.min(slot.max_tiers, slot.height + 1));
-                            }}
-                            className="font-mono-code h-10 w-full rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-900"
-                          >
-                            <option value="">Choose free slot…</option>
-                            {freeMatchingSlots.slice(0, 80).map((s) => (
-                              <option key={s.slot_id} value={s.code}>
-                                {s.code} ({s.height}/{s.max_tiers} used)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-slate-500">Tier</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            value={selectedTier}
-                            onChange={(e) => setSelectedTier(Number(e.target.value) || 1)}
-                            className="font-mono-code h-10 w-full rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-900"
-                          />
-                        </div>
                       </div>
-                    )}
-                  </div>
+                      <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+                        {capturedPhotos.map((ph) => (
+                          <button
+                            key={ph.photoId}
+                            type="button"
+                            onClick={() =>
+                              setLightboxUrl({ url: ph.url, label: ph.slotLabel || ph.slotCode })
+                            }
+                            className="group relative aspect-square overflow-hidden rounded-lg border border-[#E2DBD0] bg-slate-100 dark:border-slate-700 dark:bg-slate-900"
+                            title={`View ${ph.slotLabel || ph.slotCode}`}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={ph.url}
+                              alt={ph.slotLabel || ph.slotCode}
+                              className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 truncate bg-black/65 px-1 py-0.5 text-[9px] font-semibold text-white">
+                              {ph.slotCode}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Realtime Yard Map & Smart Slot Picker (Zero Unplaced) */}
+                  <MiniYardSlotPicker
+                    blocks={mapBlocks}
+                    slots={mapSlots}
+                    sizeFt={sizeFt}
+                    lineName={lineShortOrName}
+                    grade={grade}
+                    sendTo={sendTo}
+                    visitId={visitId || null}
+                    containerNo={containerNo ? formatContainerNo(containerNo) : undefined}
+                    value={selectedSlot}
+                    onChange={setSelectedSlot}
+                  />
 
                   {/* Live LOLO Handling Charge Card (from real tariff_rates) */}
                   <div className="space-y-2.5 rounded-xl border border-[#E88B2A]/50 bg-amber-50/60 p-3.5 dark:bg-amber-950/25">
@@ -1927,8 +1943,11 @@ function GateInContent() {
 
                   {!canSaveGateIn && (
                     <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                      Check required fields in Step 1: {!iso.valid ? iso.message : ''}
-                      {!truckNo.trim() ? ' Truck number is required.' : ''}
+                      {!iso.valid ? iso.message : ''}
+                      {!truckNo.trim() ? ' Truck number is required in Step 1.' : ''}
+                      {iso.valid && truckNo.trim() && !selectedSlot
+                        ? ' Select a free yard slot above before issuing Gate Pass.'
+                        : ''}
                     </div>
                   )}
 
@@ -1949,7 +1968,7 @@ function GateInContent() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={!canSaveGateIn || saving}
+                        disabled={!canSubmitToDesk || saving}
                         onClick={() => void handleCompleteGateIn(true)}
                         title="Save arrival, survey & photos and send to Desk for review before issuing Gate Pass"
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[#0A1628]/40 bg-white px-4 py-2.5 font-semibold text-[#0A1628] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
@@ -2019,14 +2038,10 @@ function GateInContent() {
             </div>
             <div className="flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
               <span className="text-slate-500">Target Slot</span>
-              {chosenSlotDisplay === 'Place later' ? (
-                <LocationChip slotCode={null} />
-              ) : (
-                <LocationChip
-                  slotCode={selectedSlotCode || null}
-                  tier={selectedSlotCode ? selectedTier : null}
-                />
-              )}
+              <LocationChip
+                slotCode={selectedSlot?.slotCode ?? null}
+                tier={selectedSlot?.tier ?? null}
+              />
             </div>
             <div className="space-y-1 border-t border-slate-100 pt-2 dark:border-slate-800">
               <div className="flex items-center justify-between">
@@ -2048,6 +2063,35 @@ function GateInContent() {
               )}
             </div>
           </aside>
+        </div>
+      )}
+
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <div
+            className="relative max-h-[90vh] max-w-3xl overflow-hidden rounded-xl bg-slate-900 p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between px-2 text-xs font-semibold text-white">
+              <span>{lightboxUrl.label}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxUrl(null)}
+                className="rounded bg-white/15 px-2 py-1 hover:bg-white/25"
+              >
+                Close ✕
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxUrl.url}
+              alt={lightboxUrl.label}
+              className="max-h-[80vh] w-auto rounded-lg object-contain"
+            />
+          </div>
         </div>
       )}
     </div>

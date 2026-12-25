@@ -21,9 +21,11 @@ import {
   previewStoragePaise,
   resolveTariffRate,
   storageDaysIst,
+  suggestBestSlots,
   suggestNextSlotTier,
   validateIsoContainer,
   type SlotPlacementState,
+  type SmartSlotInput,
   type TariffRecord,
 } from './index';
 
@@ -140,6 +142,76 @@ describe('Yard slot rules (data-driven)', () => {
       slotCode: 'A-01-02',
       tier: 1,
     });
+  });
+
+  it('suggestBestSlots matches size, excludes blocked/full, prefers line lanes, and returns alternates', () => {
+    const slots: SmartSlotInput[] = [
+      {
+        slot_id: 's1',
+        code: 'A-01-01',
+        block_code: 'A',
+        size_ft: 20,
+        block_purpose: 'general',
+        bay_no: 1,
+        row_no: 1,
+        max_tiers: 2,
+        blocked_reason: null,
+        tiers: [{ tier: 1, visit_id: 'v1', grade: 'B', line: 'MSC' }],
+        reserved_tiers: [],
+      },
+      {
+        slot_id: 's2',
+        code: 'F-02-01',
+        block_code: 'F',
+        size_ft: 40,
+        block_purpose: 'general',
+        bay_no: 2,
+        row_no: 1,
+        max_tiers: 2,
+        blocked_reason: null,
+        tiers: [{ tier: 1, visit_id: 'v2', grade: 'B', line: 'MSK' }],
+        reserved_tiers: [],
+      },
+      {
+        slot_id: 's3',
+        code: 'F-02-02',
+        block_code: 'F',
+        size_ft: 40,
+        block_purpose: 'general',
+        bay_no: 2,
+        row_no: 2,
+        max_tiers: 2,
+        blocked_reason: null,
+        tiers: [],
+        reserved_tiers: [],
+      },
+      {
+        slot_id: 's4',
+        code: 'F-02-03',
+        block_code: 'F',
+        size_ft: 40,
+        block_purpose: 'general',
+        bay_no: 2,
+        row_no: 3,
+        max_tiers: 2,
+        blocked_reason: 'Maintenance',
+        tiers: [],
+        reserved_tiers: [],
+      },
+    ];
+
+    const res = suggestBestSlots(slots, {
+      sizeFt: 45,
+      lineName: 'MSK',
+      grade: 'B',
+      sendTo: 'stack',
+    });
+    expect(res.primary?.blockCode).toBe('F');
+    expect(res.primary?.slotCode).toBe('F-02-01');
+    expect(res.primary?.tier).toBe(2);
+    expect(res.alternates.map((a) => a.slotCode)).toEqual(['F-02-02']);
+    expect(res.alternates.some((a) => a.slotCode === 'F-02-03')).toBe(false);
+    expect(res.alternates.some((a) => a.slotCode === 'A-01-01')).toBe(false);
   });
 });
 

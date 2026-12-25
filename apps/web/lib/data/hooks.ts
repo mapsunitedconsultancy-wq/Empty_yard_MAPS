@@ -1025,6 +1025,15 @@ export interface VisitGateInPrefillData {
     remark: string;
   }>;
   photo_count: number;
+  photos: Array<{
+    photoId: string;
+    slotCode: string;
+    signedUrl: string;
+    sha256: string;
+    bytes: number;
+    source: 'phone' | 'desk_webcam' | 'file';
+    takenAt: string;
+  }>;
   gate_pass_no: string | null;
   eir_no: string | null;
 }
@@ -1088,15 +1097,49 @@ export function useVisitGateInPrefill(visitId: string | null) {
         sv
           ? supabase
               .from('photos')
-              .select('id')
+              .select('id, slot_code, storage_path, sha256, bytes, source, taken_at')
               .eq('is_current', true)
               .or(`visit_id.eq.${visitId!},owner_id.eq.${sv.id}`)
+              .order('taken_at', { ascending: true })
           : supabase
               .from('photos')
-              .select('id')
+              .select('id, slot_code, storage_path, sha256, bytes, source, taken_at')
               .eq('is_current', true)
-              .eq('visit_id', visitId!),
+              .eq('visit_id', visitId!)
+              .order('taken_at', { ascending: true }),
       ]);
+
+      const rawPhotos = (phRes.data ?? []) as Array<{
+        id: string;
+        slot_code: string | null;
+        storage_path: string | null;
+        sha256: string | null;
+        bytes: number | null;
+        source: string | null;
+        taken_at: string | null;
+      }>;
+      const signedPhotos = (
+        await Promise.all(
+          rawPhotos.map(async (ph) => {
+            if (!ph.storage_path) return null;
+            const { data: signed } = await supabase.storage
+              .from('photos')
+              .createSignedUrl(ph.storage_path, 3600);
+            if (!signed?.signedUrl) return null;
+            const src =
+              ph.source === 'desk_webcam' || ph.source === 'file' ? ph.source : 'phone';
+            return {
+              photoId: String(ph.id),
+              slotCode: String(ph.slot_code ?? 'FRONT'),
+              signedUrl: signed.signedUrl,
+              sha256: String(ph.sha256 ?? ''),
+              bytes: Number(ph.bytes ?? 0),
+              source: src as 'phone' | 'desk_webcam' | 'file',
+              takenAt: String(ph.taken_at ?? new Date().toISOString()),
+            };
+          })
+        )
+      ).filter((x): x is NonNullable<typeof x> => Boolean(x));
 
       const c = (Array.isArray(v.container) ? v.container[0] : v.container) as {
         number?: string;
@@ -1144,7 +1187,8 @@ export function useVisitGateInPrefill(visitId: string | null) {
           size_cm: d.size_cm !== null && d.size_cm !== undefined ? Number(d.size_cm) : null,
           remark: String(d.remark ?? ''),
         })),
-        photo_count: (phRes.data ?? []).length,
+        photo_count: rawPhotos.length,
+        photos: signedPhotos,
         gate_pass_no: (gt?.gate_pass_no as string | null) ?? null,
         eir_no: (gt?.eir_no as string | null) ?? null,
       };
