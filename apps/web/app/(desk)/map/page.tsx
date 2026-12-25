@@ -824,8 +824,8 @@ function YardMapContent() {
       <div className="p-6">
         <div className="rounded-xl border border-[#E2DBD0] bg-white p-8 dark:border-slate-800 dark:bg-slate-900">
           <EmptyTableState
-            title="No active yard layout"
-            description="Activate a yard layout in yard_layouts (e.g., Version D) to render the interactive map."
+            title="Yard Map Not Assigned Yet"
+            description="Your Super Admin account is active, but no yard map has been allotted to this email yet. Contact MAPS Support with your registered email to assign your Yard Map ID."
           />
         </div>
       </div>

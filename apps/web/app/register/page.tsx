@@ -1370,13 +1370,13 @@ export default function RegisterPage() {
               </div>
               <div>
                 <span className="font-mono-code rounded-full border border-emerald-800 bg-emerald-950 px-3 py-1 text-[11px] font-bold text-emerald-400">
-                  YARD ID: {doneData.yard_code} · ACTIVE
+                  YARD ID: {doneData.yard_code} · SUPER ADMIN ACTIVE
                 </span>
                 <h2 className="font-display mt-3 text-3xl font-bold text-[#F4EFE6]">
                   Welcome aboard, {doneData.full_name}!
                 </h2>
                 <p className="mx-auto mt-2 max-w-md text-sm text-[#A8A299]">
-                  <strong className="text-white">{doneData.depot_name}</strong> is connected to your account with live yard map, slots, containers, and operations access. Add your surveyors, gate clerks, and handlers inside Settings.
+                  Your Super Admin workspace (<strong className="text-white">{doneData.legal_name}</strong>) is ready. For security, <strong className="text-white">no yard map or yard details are allotted automatically</strong> — your Yard Map will appear once MAPS assigns your Yard Map ID to <span className="font-mono-code text-sky-400">{doneData.email}</span>.
                 </p>
               </div>
 
