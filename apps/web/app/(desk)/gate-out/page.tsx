@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -26,10 +27,12 @@ import {
   useDailyStock,
   useGateMasters,
   useLeasingAuthorities,
+  usePreAdvices,
   useReleaseOrders,
   useSlotStack,
   useVisitCharges,
 } from '@/lib/data';
+import { APPOINTMENT_SLOTS } from '@/lib/domain/appointments';
 import { formatIstDateTime, istDateKey } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo } from '@/lib/domain/iso6346';
 import {
@@ -40,21 +43,6 @@ import {
 } from '@/lib/domain/money';
 import { FIXED_PHOTO_ANGLES, normalizePhotoAngle } from '@/lib/domain/photo-angles';
 import { drain, getSyncDb, syncSend, type OutboxRow } from '@/lib/sync';
-
-const APPOINTMENT_SLOTS = [
-  '09:00–09:30',
-  '09:30–10:00',
-  '10:00–10:30',
-  '10:30–11:00',
-  '11:00–11:30',
-  '11:30–12:00',
-  '14:00–14:30',
-  '14:30–15:00',
-  '15:00–15:30',
-  '15:30–16:00',
-  '16:00–16:30',
-  '17:00–17:30',
-] as const;
 
 const STEP_LABELS = [
   '1. Release Order',
@@ -109,14 +97,18 @@ interface ReleasedSummary {
   billToLabel: string;
 }
 
-export default function GateOutPage() {
+function GateOutContent() {
   const queryClient = useQueryClient();
+  const searchParams = useSearchParams();
   const { activeDepotId } = useDepotSession();
   const roQuery = useReleaseOrders(activeDepotId);
+  const paQuery = usePreAdvices(activeDepotId);
   const authQuery = useLeasingAuthorities(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
   const slotsQuery = useSlotStack(activeDepotId);
   const mastersQuery = useGateMasters(activeDepotId);
+  const appliedPaRef = useRef<string | null>(null);
+  const [bookingSlot, setBookingSlot] = useState(false);
 
   const [step, setStep] = useState(1);
   const [roLineId, setRoLineId] = useState('');
@@ -225,6 +217,77 @@ export default function GateOutPage() {
   const selectedCand = pickList.find((c) => c.box.visit_id === visitId) ?? null;
   const selectedBox =
     selectedCand?.box ?? stock.find((b) => b.visit_id === visitId) ?? null;
+
+  // Prefill from ?preadvice=<id> (AI Studio Pre-Advice -> Gate-Out Process flow)
+  useEffect(() => {
+    const paId = searchParams.get('preadvice');
+    if (!paId || appliedPaRef.current === paId || !paQuery.data) return;
+    const pa = paQuery.data.find((p) => p.id === paId);
+    if (!pa) return;
+    appliedPaRef.current = paId;
+    if (pa.truck_no) setTruckNo(pa.truck_no);
+    if (pa.driver_name) setDriverName(pa.driver_name);
+    if (pa.driver_mobile) setDriverMobile(pa.driver_mobile);
+    if (pa.slot_window && (APPOINTMENT_SLOTS as readonly string[]).includes(pa.slot_window)) {
+      setAppointmentSlot(pa.slot_window);
+    }
+    if (pa.release_order_id && openRoLines.length > 0) {
+      const hit = openRoLines.find((e) => e.ro.id === pa.release_order_id);
+      if (hit) setRoLineId(hit.line.id);
+    }
+    if (pa.container_no) {
+      const box = stock.find((b) => b.container_no === pa.container_no);
+      if (box) setVisitId(box.visit_id);
+    }
+    setNoteMsg(
+      `Loaded Gate-Out appointment for ${pa.truck_no || pa.container_no || 'truck'}${pa.slot_window ? ` (${pa.slot_window})` : ''}.`
+    );
+  }, [searchParams, paQuery.data, openRoLines, stock]);
+
+  async function handleBookSlot() {
+    if (!activeDepotId || bookingSlot) return;
+    setErrorMsg(null);
+    setNoteMsg(null);
+    if (!truckNo.trim()) {
+      setErrorMsg('Enter Truck No. before booking a 30-min slot.');
+      return;
+    }
+    if (!selectedRoEntry && !selectedBox) {
+      setErrorMsg('Select a Release Order or container before booking a slot.');
+      return;
+    }
+    setBookingSlot(true);
+    try {
+      const cmdId = await syncSend(
+        'preadvice.create',
+        {
+          kind: 'pickup',
+          container_no: selectedBox?.container_no ?? null,
+          truck_no: normalizeTruckNo(truckNo),
+          driver_name: driverName.trim() || null,
+          driver_mobile: driverMobile.trim() || null,
+          release_order_id: selectedRoEntry?.ro.id ?? null,
+          line_id: selectedRoEntry?.ro.line_id ?? selectedBox?.owner_party_id ?? null,
+          party_id: selectedRoEntry?.ro.exporter_id ?? null,
+          return_ref: selectedRoEntry?.ro.number ?? null,
+          slot_window: appointmentSlot,
+        },
+        { depotId: activeDepotId }
+      );
+      void drain();
+      const res = await waitForOutboxResult(cmdId, 10_000);
+      if (res?.state === 'needs_attention' || res?.state === 'rejected') {
+        setErrorMsg(res.last_error ?? 'Could not book appointment slot.');
+        return;
+      }
+      setNoteMsg(
+        `30-min slot booked: ${normalizeTruckNo(truckNo)} at ${appointmentSlot}${selectedRoEntry ? ` (${selectedRoEntry.ro.number})` : ''}.`
+      );
+      void queryClient.invalidateQueries({ queryKey: ['pre-advices', activeDepotId] });
+    } finally {
+      setBookingSlot(false);
+    }
+  }
 
   // Load real signed Gate-In photos for Step 4 (8-Angle Compare)
   const containerDetailQuery = useContainerDetail(
@@ -1045,17 +1108,27 @@ export default function GateOutPage() {
                     </div>
                     <div>
                       <label className="mb-1 block text-slate-500">30-Min Gate Slot</label>
-                      <select
-                        value={appointmentSlot}
-                        onChange={(e) => setAppointmentSlot(e.target.value)}
-                        className="font-mono-code h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-800"
-                      >
-                        {APPOINTMENT_SLOTS.map((sl) => (
-                          <option key={sl} value={sl}>
-                            {sl}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={appointmentSlot}
+                          onChange={(e) => setAppointmentSlot(e.target.value)}
+                          className="font-mono-code h-10 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          {APPOINTMENT_SLOTS.map((sl) => (
+                            <option key={sl} value={sl}>
+                              {sl}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={bookingSlot}
+                          onClick={() => void handleBookSlot()}
+                          className="shrink-0 rounded-lg bg-[#0A1628] px-2.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                        >
+                          {bookingSlot ? '…' : 'Book Slot'}
+                        </button>
+                      </div>
                     </div>
                     <div>
                       <label className="mb-1 block text-slate-500">Driver Name</label>
@@ -1527,5 +1600,13 @@ export default function GateOutPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function GateOutPage() {
+  return (
+    <Suspense fallback={<PageSkeleton title="Gate Out" />}>
+      <GateOutContent />
+    </Suspense>
   );
 }

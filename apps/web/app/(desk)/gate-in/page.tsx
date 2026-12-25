@@ -210,7 +210,10 @@ function GateInContent() {
   const photoSlots = useMemo(() => masters?.photoSlots ?? [], [masters?.photoSlots]);
   const totalPhotoSlots = photoSlots.length || 8;
   const pendingPreAdvices = useMemo(
-    () => (paQuery.data ?? []).filter((p) => p.status === 'pending' && p.kind === 'return'),
+    () =>
+      (paQuery.data ?? []).filter(
+        (p) => p.status === 'pending' && p.kind === 'return' && Boolean(p.container_no)
+      ),
     [paQuery.data]
   );
 
@@ -230,10 +233,12 @@ function GateInContent() {
     const match = paQuery.data.find((p) => p.id === paId);
     if (match) {
       setSelectedPreAdviceId(match.id);
-      setContainerNo(match.container_no);
+      if (match.container_no) setContainerNo(match.container_no);
+      if (match.iso_code) setIsoCode(match.iso_code);
       setTruckNo(match.truck_no ?? '');
       setDriverName(match.driver_name ?? '');
       setDriverMobile(match.driver_mobile ?? '');
+      if (match.return_ref) setAdviceNo(match.return_ref);
       if (match.line_id) setOwnerPartyId(match.line_id);
       if (match.party_id) setFromPartyId(match.party_id);
       setStep1Done(true);
@@ -472,16 +477,20 @@ function GateInContent() {
 
   function applyPreAdvice(pa: (typeof pendingPreAdvices)[number]) {
     setSelectedPreAdviceId(pa.id);
-    setContainerNo(pa.container_no);
+    if (pa.container_no) setContainerNo(pa.container_no);
+    if (pa.iso_code) setIsoCode(pa.iso_code);
     setTruckNo(pa.truck_no ?? '');
     setDriverName(pa.driver_name ?? '');
     setDriverMobile(pa.driver_mobile ?? '');
+    if (pa.return_ref) setAdviceNo(pa.return_ref);
     if (pa.line_id) setOwnerPartyId(pa.line_id);
     if (pa.party_id) setFromPartyId(pa.party_id);
     setStep1Done(true);
     setStep2Done(true);
     setStep(3);
-    setInfoMsg(`Pre-advice loaded for ${pa.truck_no || pa.container_no} — jumped to Survey.`);
+    setInfoMsg(
+      `Pre-advice loaded for ${pa.truck_no || pa.container_no || 'truck'} — jumped to Survey.`
+    );
   }
 
   function handleAddDamagePoint(side: ContainerFace, x: number, y: number) {
@@ -820,6 +829,7 @@ function GateInContent() {
 
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] });
       void queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pre-advices', activeDepotId] });
 
       setCompleted({
         visitId: activeVisitId,
@@ -1008,7 +1018,8 @@ function GateInContent() {
                 <div className="min-w-0">
                   <div className="font-mono-code truncate font-bold">{pa.truck_no || '—'}</div>
                   <div className="font-mono-code truncate text-[11px] text-slate-500">
-                    {formatContainerNo(pa.container_no)}
+                    {pa.container_no ? formatContainerNo(pa.container_no) : 'Assign at gate'}
+                    {pa.slot_window ? ` · ${pa.slot_window}` : ''}
                   </div>
                 </div>
                 <button

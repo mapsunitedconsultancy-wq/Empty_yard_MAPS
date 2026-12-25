@@ -6,10 +6,11 @@ import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { usePortalData } from '@/lib/data';
+import { APPOINTMENT_SLOTS } from '@/lib/domain/appointments';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeContainerNo, validateIsoContainer } from '@/lib/domain/iso6346';
 import { formatInrFromPaise } from '@/lib/domain/money';
-import { syncSend } from '@/lib/sync';
+import { drain, getSyncDb, syncSend } from '@/lib/sync';
 
 export default function TransporterPortalPage() {
   const { activeDepotId, activeMembership } = useDepotSession();
@@ -20,6 +21,7 @@ export default function TransporterPortalPage() {
   const [containerNo, setContainerNo] = useState('');
   const [truckNo, setTruckNo] = useState('');
   const [driverName, setDriverName] = useState('');
+  const [slotWindow, setSlotWindow] = useState<string>(APPOINTMENT_SLOTS[0]);
   const [partyId, setPartyId] = useState('');
   const [note, setNote] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -73,23 +75,36 @@ export default function TransporterPortalPage() {
   async function handleCreatePreAdvice(e: FormEvent) {
     e.preventDefault();
     if (!activeDepotId) return;
-    const check = validateIsoContainer(containerNo);
-    if (!check.valid) {
-      setErrMsg(check.message);
+    const clean = containerNo.trim() ? normalizeContainerNo(containerNo) : '';
+    if (direction === 'in' && !clean) {
+      setErrMsg('Container number is required for an Empty Return pre-advice.');
+      return;
+    }
+    if (clean && !validateIsoContainer(clean).valid) {
+      setErrMsg(validateIsoContainer(clean).message);
       return;
     }
     setErrMsg(null);
-    await syncSend(
+    setNote(null);
+    const cmdId = await syncSend(
       'preadvice.create',
       {
-        kind: direction === 'in' ? 'gate_in' : 'gate_out',
-        container_no: check.normalized,
+        kind: direction === 'in' ? 'return' : 'pickup',
+        container_no: clean || null,
         truck_no: truckNo.trim() || null,
         driver_name: driverName.trim() || null,
+        slot_window: slotWindow,
         ...(partyId ? { party_id: partyId } : {}),
       },
       { depotId: activeDepotId }
     );
+    void drain();
+    await new Promise((r) => setTimeout(r, 400));
+    const row = await getSyncDb().outbox.get(cmdId);
+    if (row?.state === 'needs_attention' || row?.state === 'rejected') {
+      setErrMsg(row.last_error ?? 'Pre-advice was rejected.');
+      return;
+    }
     setContainerNo('');
     setTruckNo('');
     setDriverName('');
@@ -138,7 +153,16 @@ export default function TransporterPortalPage() {
         <form onSubmit={handleCreatePreAdvice} className="space-y-3 rounded-xl border border-[#E2DBD0] bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="text-sm font-semibold">Quick Pre-Advice</div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <input required value={containerNo} onChange={(e) => setContainerNo(e.target.value.toUpperCase())} placeholder="Container no (MSKU1234567)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase sm:col-span-2 dark:border-slate-700 dark:bg-slate-800" />
+            <select value={direction} onChange={(e) => setDirection(e.target.value as 'in' | 'out')} className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+              <option value="in">Gate In (Empty Return)</option>
+              <option value="out">Gate Out (Pick up)</option>
+            </select>
+            <select value={slotWindow} onChange={(e) => setSlotWindow(e.target.value)} className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+              {APPOINTMENT_SLOTS.map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+            <input required={direction === 'in'} value={containerNo} onChange={(e) => setContainerNo(e.target.value.toUpperCase())} placeholder={direction === 'in' ? 'Container no (MSKU1234567)' : 'Container no (optional)'} className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase sm:col-span-2 dark:border-slate-700 dark:bg-slate-800" />
             <input value={truckNo} onChange={(e) => setTruckNo(e.target.value.toUpperCase())} placeholder="Truck no" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800" />
             <input value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Driver name" className="h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
           </div>

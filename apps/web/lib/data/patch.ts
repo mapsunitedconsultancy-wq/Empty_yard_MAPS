@@ -66,6 +66,14 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
       break;
+    case 'preadvice.changed':
+      void queryClient.invalidateQueries({ queryKey: ['pre-advices', depotId] });
+      break;
+    case 'truck.arrived':
+      void queryClient.invalidateQueries({ queryKey: ['pre-advices', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+      break;
     case 'master.changed':
     case 'tariff.changed':
     case 'contract.changed':

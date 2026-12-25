@@ -224,7 +224,10 @@ export default function SurveyorPwaPage() {
   );
   const queue = useMemo(() => queueQuery.data ?? [], [queueQuery.data]);
   const pendingPreAdvices = useMemo(
-    () => (paQuery.data ?? []).filter((p) => p.status === 'pending' && p.kind === 'return'),
+    () =>
+      (paQuery.data ?? []).filter(
+        (p) => p.status === 'pending' && p.kind === 'return' && Boolean(p.container_no)
+      ),
     [paQuery.data]
   );
   const pendingPhotos = useMemo(() => pendingQuery.data ?? [], [pendingQuery.data]);
@@ -1271,7 +1274,7 @@ export default function SurveyorPwaPage() {
                         onClick={() =>
                           resetGateInForm({
                             preAdviceId: pa.id,
-                            containerNo: pa.container_no,
+                            containerNo: pa.container_no ?? '',
                             truckNo: pa.truck_no ?? '',
                             driverName: pa.driver_name ?? '',
                             driverMobile: pa.driver_mobile ?? '',
@@ -1282,7 +1285,8 @@ export default function SurveyorPwaPage() {
                       >
                         <div className="font-mono-code truncate font-bold">{pa.truck_no || '—'}</div>
                         <div className="truncate text-[11px] text-slate-500">
-                          {formatContainerNo(pa.container_no)} · Pre-advised
+                          {pa.container_no ? formatContainerNo(pa.container_no) : 'Assign at gate'} · Pre-advised
+                          {pa.slot_window ? ` · ${pa.slot_window}` : ''}
                         </div>
                       </button>
                       <button
@@ -1290,7 +1294,7 @@ export default function SurveyorPwaPage() {
                         onClick={() =>
                           resetGateInForm({
                             preAdviceId: pa.id,
-                            containerNo: pa.container_no,
+                            containerNo: pa.container_no ?? '',
                             truckNo: pa.truck_no ?? '',
                             driverName: pa.driver_name ?? '',
                             driverMobile: pa.driver_mobile ?? '',

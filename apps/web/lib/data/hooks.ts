@@ -740,38 +740,124 @@ export function useGateMasters(depotId: string | null) {
   });
 }
 
+export interface PreAdviceRow {
+  id: string;
+  kind: 'return' | 'pickup' | string;
+  container_no: string | null;
+  truck_no: string | null;
+  driver_name: string | null;
+  driver_mobile: string | null;
+  eta: string | null;
+  party_id: string | null;
+  line_id: string | null;
+  release_order_id: string | null;
+  slot_window: string | null;
+  iso_code: string | null;
+  return_ref: string | null;
+  ro_number: string | null;
+  status: string;
+  used_visit_id: string | null;
+  created_at: string;
+  line: { name?: string; short_name?: string | null } | null;
+  party: { name?: string; short_name?: string | null } | null;
+}
+
 export function usePreAdvices(depotId: string | null) {
   return useQuery({
     queryKey: ['pre-advices', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
     staleTime: 10_000,
-    queryFn: async () => {
+    queryFn: async (): Promise<PreAdviceRow[]> => {
       const supabase = getSupabaseBrowserClient();
-      const { data, error } = await supabase
-        .from('pre_advices')
-        .select(
-          'id, kind, container_no, truck_no, driver_name, driver_mobile, eta, party_id, line_id, status, used_visit_id, created_at, line:parties!pre_advices_line_id_fkey(name, short_name), party:parties!pre_advices_party_id_fkey(name, short_name)'
-        )
-        .eq('depot_id', depotId!)
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (error) throw error;
-      return (data ?? []) as Array<{
-        id: string;
-        kind: string;
-        container_no: string;
-        truck_no: string | null;
-        driver_name: string | null;
-        driver_mobile: string | null;
-        eta: string | null;
-        party_id: string | null;
-        line_id: string | null;
-        status: string;
-        used_visit_id: string | null;
-        created_at: string;
-        line: { name?: string; short_name?: string | null } | null;
-        party: { name?: string; short_name?: string | null } | null;
-      }>;
+      const [paRes, roRes] = await Promise.all([
+        supabase
+          .from('pre_advices')
+          .select(
+            'id, kind, container_no, truck_no, driver_name, driver_mobile, eta, party_id, line_id, release_order_id, slot_window, iso_code, return_ref, status, used_visit_id, created_at, line:parties!pre_advices_line_id_fkey(name, short_name), party:parties!pre_advices_party_id_fkey(name, short_name)'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(150),
+        supabase
+          .from('release_orders')
+          .select('id, number')
+          .eq('depot_id', depotId!)
+          .limit(200),
+      ]);
+
+      const roMap = new Map<string, string>();
+      if (!roRes.error) {
+        for (const r of roRes.data ?? []) {
+          roMap.set(String(r.id), String(r.number));
+        }
+      }
+
+      // Graceful fallback if the additive pre_advices columns migration hasn't been pasted yet
+      if (paRes.error && paRes.error.code === '42703') {
+        const legacy = await supabase
+          .from('pre_advices')
+          .select(
+            'id, kind, container_no, truck_no, driver_name, driver_mobile, eta, party_id, line_id, release_order_id, status, used_visit_id, created_at, line:parties!pre_advices_line_id_fkey(name, short_name), party:parties!pre_advices_party_id_fkey(name, short_name)'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(150);
+        if (legacy.error) throw legacy.error;
+        return (legacy.data ?? []).map((r) => {
+          const lineRel = Array.isArray(r.line) ? r.line[0] : r.line;
+          const partyRel = Array.isArray(r.party) ? r.party[0] : r.party;
+          const roId = (r.release_order_id as string | null) ?? null;
+          return {
+            id: String(r.id),
+            kind: String(r.kind),
+            container_no: (r.container_no as string | null) ?? null,
+            truck_no: (r.truck_no as string | null) ?? null,
+            driver_name: (r.driver_name as string | null) ?? null,
+            driver_mobile: (r.driver_mobile as string | null) ?? null,
+            eta: (r.eta as string | null) ?? null,
+            party_id: (r.party_id as string | null) ?? null,
+            line_id: (r.line_id as string | null) ?? null,
+            release_order_id: roId,
+            slot_window: null,
+            iso_code: null,
+            return_ref: null,
+            ro_number: roId ? (roMap.get(roId) ?? null) : null,
+            status: String(r.status),
+            used_visit_id: (r.used_visit_id as string | null) ?? null,
+            created_at: String(r.created_at),
+            line: lineRel ?? null,
+            party: partyRel ?? null,
+          };
+        });
+      }
+
+      if (paRes.error) throw paRes.error;
+      return (paRes.data ?? []).map((r) => {
+        const lineRel = Array.isArray(r.line) ? r.line[0] : r.line;
+        const partyRel = Array.isArray(r.party) ? r.party[0] : r.party;
+        const roId = (r.release_order_id as string | null) ?? null;
+        return {
+          id: String(r.id),
+          kind: String(r.kind),
+          container_no: (r.container_no as string | null) ?? null,
+          truck_no: (r.truck_no as string | null) ?? null,
+          driver_name: (r.driver_name as string | null) ?? null,
+          driver_mobile: (r.driver_mobile as string | null) ?? null,
+          eta: (r.eta as string | null) ?? null,
+          party_id: (r.party_id as string | null) ?? null,
+          line_id: (r.line_id as string | null) ?? null,
+          release_order_id: roId,
+          slot_window: (r.slot_window as string | null) ?? null,
+          iso_code: (r.iso_code as string | null) ?? null,
+          return_ref: (r.return_ref as string | null) ?? null,
+          ro_number: roId ? (roMap.get(roId) ?? null) : null,
+          status: String(r.status),
+          used_visit_id: (r.used_visit_id as string | null) ?? null,
+          created_at: String(r.created_at),
+          line: lineRel ?? null,
+          party: partyRel ?? null,
+        };
+      });
     },
   });
 }
