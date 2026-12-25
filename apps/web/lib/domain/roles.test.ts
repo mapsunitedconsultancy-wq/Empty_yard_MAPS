@@ -20,6 +20,8 @@ describe('surveyor role & route scoping', () => {
   it('allows only field/surveyor routes for surveyor role', () => {
     for (const allowed of [
       '/surveyor',
+      '/gate-in',
+      '/gate-out',
       '/map',
       '/surveys',
       '/mark-location',
@@ -35,8 +37,6 @@ describe('surveyor role & route scoping', () => {
 
     for (const blocked of [
       '/dashboard',
-      '/gate-in',
-      '/gate-out',
       '/invoices',
       '/tariff',
       '/collections',

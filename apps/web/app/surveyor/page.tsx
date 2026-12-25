@@ -1202,6 +1202,22 @@ export default function SurveyorPwaPage() {
               </button>
             </div>
 
+            {/* Full 5-Step Desk Gate-In / Gate-Out Shortcuts */}
+            <div className="grid grid-cols-2 gap-2">
+              <Link
+                href="/gate-in"
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-[#E88B2A]/60 bg-amber-50 px-2.5 py-2.5 text-[11px] font-bold text-[#9A4E08] hover:bg-amber-100"
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0" /> Full Gate-In Flow
+              </Link>
+              <Link
+                href="/gate-out"
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-[#0A1628]/25 bg-white px-2.5 py-2.5 text-[11px] font-bold text-[#0A1628] hover:bg-slate-50"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5 shrink-0" /> Full Gate-Out Flow
+              </Link>
+            </div>
+
             {/* 3 Pill Shortcuts */}
             <div className="grid grid-cols-3 gap-1.5">
               <button
@@ -2684,6 +2700,20 @@ export default function SurveyorPwaPage() {
                   YARD &amp; WORKSHOP
                 </div>
                 <Link
+                  href="/gate-in"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <Camera className="h-4 w-4 text-[#E88B2A]" /> Full Gate-In (5-Step)
+                </Link>
+                <Link
+                  href="/gate-out"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (5-Step)
+                </Link>
+                <Link
                   href="/map"
                   onClick={() => setDrawerOpen(false)}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
@@ -2910,12 +2940,26 @@ export default function SurveyorPwaPage() {
                 </Link>
               )}
               {surveyorOnly && (
-                <Link
-                  href="/map"
-                  className="rounded-lg bg-[#0A1628] px-4 py-2 text-xs font-semibold text-white"
-                >
-                  Open Yard Map →
-                </Link>
+                <>
+                  <Link
+                    href="/gate-in"
+                    className="rounded-lg bg-[#E88B2A] px-4 py-2 text-xs font-semibold text-[#0A1628]"
+                  >
+                    Full Gate-In Flow →
+                  </Link>
+                  <Link
+                    href="/gate-out"
+                    className="rounded-lg bg-[#0A1628] px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    Full Gate-Out Flow →
+                  </Link>
+                  <Link
+                    href="/map"
+                    className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold hover:border-[#E88B2A]"
+                  >
+                    Open Yard Map
+                  </Link>
+                </>
               )}
               <button
                 type="button"

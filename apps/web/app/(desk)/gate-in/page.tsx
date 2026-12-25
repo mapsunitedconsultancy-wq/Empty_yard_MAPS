@@ -651,7 +651,7 @@ function GateInContent() {
     setCapturedPhotos((prev) => prev.filter((p) => p.photoId !== photo.photoId));
   }
 
-  async function handleCompleteGateIn() {
+  async function handleCompleteGateIn(sendToDeskOnly = false) {
     if (!activeDepotId || saving) return;
     setErrorMsg(null);
     setInfoMsg(null);
@@ -758,6 +758,36 @@ function GateInContent() {
         void drain();
         setInfoMsg(
           'Saved offline on this device — arrival and survey are queued. Reconnect to complete Gate In and issue the Gate Pass.'
+        );
+        return;
+      }
+
+      if (sendToDeskOnly) {
+        void drain();
+        void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] });
+        void queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] });
+        void queryClient.invalidateQueries({ queryKey: ['pre-advices', activeDepotId] });
+        void queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] });
+        setCompleted({
+          visitId: activeVisitId,
+          containerNo: iso.normalized,
+          slotCode: null,
+          tier: null,
+          gatePassNo: null,
+          eirNo: null,
+          receiptNo: null,
+          timestampIso: new Date().toISOString(),
+          surveyMode,
+          photoCount: capturedStandardCount,
+          totalPhotos: totalPhotoSlots,
+          pendingSync: false,
+          completeCmdId: '',
+          lineName: lines.find((l) => l.id === ownerPartyId)?.name ?? '—',
+          loloTotalPaise: null,
+          loloLabel: null,
+        });
+        setInfoMsg(
+          `Submitted ${formatContainerNo(iso.normalized)} to Desk for Review. Ready in Gate-In Desk → "Pending from Surveyor".`
         );
         return;
       }
@@ -1057,7 +1087,9 @@ function GateInContent() {
               <CheckCircle2 className="h-9 w-9 shrink-0" />
               <div>
                 <h2 className="font-display text-xl font-bold">
-                  Gate-In Complete · {completed.eirNo ?? (completed.pendingSync ? 'Issuing EIR…' : 'Saved')}
+                  {!completed.gatePassNo && !completed.pendingSync
+                    ? 'Submitted to Desk for Review'
+                    : `Gate-In Complete · ${completed.eirNo ?? (completed.pendingSync ? 'Issuing EIR…' : 'Saved')}`}
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-300">
                   {completed.pendingSync ? (
@@ -1065,6 +1097,12 @@ function GateInContent() {
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E88B2A]" />
                       Syncing with server to issue your Gate Pass and EIR numbers…
                     </span>
+                  ) : !completed.gatePassNo ? (
+                    <>
+                      Arrival, survey &amp; photos saved for{' '}
+                      <strong className="font-mono-code">{formatContainerNo(completed.containerNo)}</strong>. Open{' '}
+                      <strong>Gate-In Desk → Pending from Surveyor</strong> to verify and issue Gate Pass &amp; EIR.
+                    </>
                   ) : (
                     <>
                       Gate Pass <strong className="font-mono-code">{completed.gatePassNo}</strong> &amp; EIR{' '}
@@ -1090,7 +1128,7 @@ function GateInContent() {
             <div>
               <div className="text-slate-500">Gate Pass (Driver)</div>
               <div className="font-mono-code mt-0.5 font-bold text-[#B5630F] dark:text-[#E88B2A]">
-                {completed.gatePassNo ?? 'Issuing…'}
+                {completed.gatePassNo ?? (completed.pendingSync ? 'Issuing…' : 'Sent to Desk')}
               </div>
             </div>
             <div>
@@ -1908,16 +1946,27 @@ function GateInContent() {
                     >
                       ← Back
                     </button>
-                    <button
-                      type="button"
-                      disabled={!canSaveGateIn || saving}
-                      onClick={() => void handleCompleteGateIn()}
-                      title="Save Gate-In record, log LOLO fee, and issue Gate Pass & EIR (Ctrl+Enter)"
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#E88B2A] px-5 py-2.5 font-semibold text-[#0A1628] hover:bg-[#d67d20] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                      {saving ? 'Saving & Issuing Gate Pass…' : 'Save Gate-In & Issue Gate Pass'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!canSaveGateIn || saving}
+                        onClick={() => void handleCompleteGateIn(true)}
+                        title="Save arrival, survey & photos and send to Desk for review before issuing Gate Pass"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#0A1628]/40 bg-white px-4 py-2.5 font-semibold text-[#0A1628] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        Submit to Desk for Review
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canSaveGateIn || saving}
+                        onClick={() => void handleCompleteGateIn(false)}
+                        title="Save Gate-In record, log LOLO fee, and issue Gate Pass & EIR (Ctrl+Enter)"
+                        className="inline-flex items-center gap-2 rounded-lg bg-[#E88B2A] px-5 py-2.5 font-semibold text-[#0A1628] hover:bg-[#d67d20] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                        {saving ? 'Saving & Issuing Gate Pass…' : 'Save Gate-In & Issue Gate Pass'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

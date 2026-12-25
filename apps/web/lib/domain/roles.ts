@@ -3,6 +3,8 @@
 
 export const SURVEYOR_ALLOWED_PATHS = [
   '/surveyor',
+  '/gate-in',
+  '/gate-out',
   '/surveys',
   '/map',
   '/mark-location',
