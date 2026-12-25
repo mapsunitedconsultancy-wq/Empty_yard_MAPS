@@ -134,7 +134,7 @@ export default function YardShiftPage() {
 
     const fromLabel = selectedVisit.slot_code
       ? `${selectedVisit.slot_code}-${selectedVisit.tier}`
-      : 'Unplaced';
+      : '—';
     const destCode = targetSlot.code;
     const destTier = targetTier;
     const movedContainerNo = selectedVisit.container_no;
@@ -220,7 +220,7 @@ export default function YardShiftPage() {
       <div>
         <h1 className="font-display text-2xl font-bold">Yard Shift &amp; Placement</h1>
         <p className="text-xs text-slate-500">
-          Place unplaced containers or shift stacked boxes with live no-floating-tier &amp; size validation
+          Shift stacked containers between yard slots with live no-floating-tier &amp; size validation
         </p>
       </div>
 
@@ -248,7 +248,7 @@ export default function YardShiftPage() {
               {stock.map((s) => (
                 <option key={s.visit_id} value={s.visit_id}>
                   {formatContainerNo(s.container_no)} ({s.size_ft ?? 20}&apos;) ·{' '}
-                  {s.slot_code ? `${s.slot_code}-${s.tier}` : 'Unplaced'}
+                  {s.slot_code ? `${s.slot_code}-${s.tier}` : '—'}
                 </option>
               ))}
             </select>

@@ -153,7 +153,7 @@ export function formatSlotWithLongForm(slotCode: string | null, tier: number | n
   short: string;
   long: string | null;
 } {
-  if (!slotCode) return { short: 'Not placed', long: null };
+  if (!slotCode) return { short: '—', long: null };
   const clean = slotCode.trim().toUpperCase();
   const parts = clean.split('-');
   const block = parts[0] ?? '';

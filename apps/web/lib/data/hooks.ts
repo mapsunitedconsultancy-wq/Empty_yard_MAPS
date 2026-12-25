@@ -179,7 +179,7 @@ export function usePendingPhotos(depotId: string | null) {
         .select('*')
         .eq('depot_id', depotId!);
       if (error) throw error;
-      return (data ?? []) as PendingPhotoRow[];
+      return ((data ?? []) as PendingPhotoRow[]).filter((r) => Boolean(r.slot_code));
     },
   });
 }
@@ -197,7 +197,7 @@ export function useDailyStock(depotId: string | null) {
         .eq('depot_id', depotId!)
         .order('in_at', { ascending: false });
       if (error) throw error;
-      return (data ?? []) as DailyStockRow[];
+      return ((data ?? []) as DailyStockRow[]).filter((r) => Boolean(r.slot_code));
     },
   });
 }
@@ -1303,7 +1303,10 @@ export function useSurveysList(depotId: string | null) {
         const cObj = Array.isArray(cRel) ? cRel[0] : cRel;
         const oRel = cObj?.owner;
         const oObj = Array.isArray(oRel) ? oRel[0] : oRel;
-        const activePl = (visitObj?.placements ?? []).find((p) => !p.removed_at) ?? null;
+        const activePl =
+          (visitObj?.placements ?? []).find((p) => !p.removed_at) ??
+          (visitObj?.placements ?? [])[0] ??
+          null;
         const slotRel = activePl?.slot;
         const slotObj = Array.isArray(slotRel) ? slotRel[0] : slotRel;
 
@@ -1348,7 +1351,7 @@ export function useSurveysList(depotId: string | null) {
               }
             : null,
         };
-      });
+      }).filter((r) => !(r.slot_code === null && r.visit?.status === 'Closed'));
     },
   });
 }
@@ -1412,7 +1415,11 @@ export function usePhotoArchiveData(depotId: string | null) {
       // live container ZIP bundle list ALWAYS works.
       const rawArchives = archivesRes.error ? [] : (archivesRes.data ?? []);
       const rawExports = exportsRes.error ? [] : (exportsRes.data ?? []);
-      const rawPending = pendingRes.error ? [] : (pendingRes.data ?? []);
+      const rawPending = pendingRes.error
+        ? []
+        : (pendingRes.data ?? []).filter((p) =>
+            Boolean((p as { slot_code?: string | null }).slot_code)
+          );
       if (visitsRes.error) throw visitsRes.error;
       const rawVisits = visitsRes.data ?? [];
 
@@ -1486,7 +1493,8 @@ export function usePhotoArchiveData(depotId: string | null) {
           removed_at?: string | null;
           slot?: { code?: string } | Array<{ code?: string }> | null;
         }>;
-        const activePlacement = placements.find((p) => !p.removed_at) ?? null;
+        const activePlacement =
+          placements.find((p) => !p.removed_at) ?? placements[0] ?? null;
         const slotRel = activePlacement?.slot;
         const slotObj = Array.isArray(slotRel) ? slotRel[0] : slotRel;
 
@@ -1521,7 +1529,7 @@ export function usePhotoArchiveData(depotId: string | null) {
           gate_pass_no: gpTx?.gate_pass_no ?? null,
           eir_no: eirTx?.eir_no ?? null,
         };
-      });
+      }).filter((v) => Boolean(v.slot_code));
 
       const archives = await Promise.all(
         rawArchives.map(async (row) => {

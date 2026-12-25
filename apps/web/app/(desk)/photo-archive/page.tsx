@@ -43,10 +43,16 @@ export default function PhotoArchivePage() {
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  const visits = useMemo(() => archiveQuery.data?.visits ?? [], [archiveQuery.data?.visits]);
+  const visits = useMemo(
+    () => (archiveQuery.data?.visits ?? []).filter((v) => Boolean(v.slot_code)),
+    [archiveQuery.data?.visits]
+  );
   const archives = archiveQuery.data?.archives ?? [];
   const exportsList = archiveQuery.data?.exports ?? [];
-  const pending = archiveQuery.data?.pendingPhotos ?? [];
+  const pending = useMemo(
+    () => (archiveQuery.data?.pendingPhotos ?? []).filter((p) => Boolean(p.slot_code)),
+    [archiveQuery.data?.pendingPhotos]
+  );
   const warnings = archiveQuery.data?.warnings ?? [];
 
   const filteredVisits = useMemo(() => {

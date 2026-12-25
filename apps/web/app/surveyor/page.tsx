@@ -2271,7 +2271,7 @@ export default function SurveyorPwaPage() {
                     <div>
                       <div className="font-mono-code font-bold">{formatContainerNo(p.container_no)}</div>
                       <div className="text-[11px] text-slate-500">
-                        {p.slot_code ? `${p.slot_code}-${p.tier ?? 1}` : 'Not placed'} · {p.photo_count}/
+                        {p.slot_code ? `${p.slot_code}-${p.tier ?? 1}` : '—'} · {p.photo_count}/
                         {photoSlots.length || 8} photos
                       </div>
                     </div>

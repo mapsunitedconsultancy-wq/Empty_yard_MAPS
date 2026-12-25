@@ -93,7 +93,7 @@ export function SurveyReportDocument({ data }: { data: GateDocPdfData }) {
               title="PLACEMENT & VEHICLE"
               widthMm={93}
               rows={[
-                { label: 'Yard Slot', value: data.slotCode ? slot.short : 'Place later', subValue: slot.long, mono: true },
+                { label: 'Yard Slot', value: data.slotCode ? slot.short : 'Pending Desk Slot', subValue: slot.long, mono: true },
                 { label: 'Truck No', value: safeText(data.truckNo), mono: true },
                 { label: 'Driver', value: safeText(data.driverName) },
                 { label: 'Transporter', value: safeText(data.transporterName) },

@@ -26,13 +26,13 @@ export function LocationChip({
     return (
       <span
         className={cn(
-          'inline-flex shrink-0 items-center whitespace-nowrap rounded-md border border-dashed border-amber-300 bg-amber-50 font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200',
+          'inline-flex shrink-0 items-center whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 font-medium text-slate-500 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-400',
           sizeCls,
           className
         )}
       >
-        <MapPin className={size === 'lg' ? 'h-4 w-4 text-amber-600' : 'h-3 w-3 text-amber-600'} />
-        Not placed
+        <MapPin className={size === 'lg' ? 'h-4 w-4 text-slate-400' : 'h-3 w-3 text-slate-400'} />
+        —
       </span>
     );
   }
