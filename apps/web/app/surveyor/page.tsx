@@ -2134,12 +2134,15 @@ export default function SurveyorPwaPage() {
               onChange={(e) => setSelectedStockVisitId(e.target.value)}
               className="font-mono-code h-11 w-full rounded-xl border border-slate-300 bg-white px-2.5"
             >
-              <option value="">Choose container in yard</option>
-              {stockRows.slice(0, 100).map((r) => (
-                <option key={r.visit_id} value={r.visit_id}>
-                  {r.container_no} ({r.slot_code ?? 'Unplaced'} · {r.status})
-                </option>
-              ))}
+              <option value="">Choose placed container in yard</option>
+              {stockRows
+                .filter((r) => Boolean(r.slot_code))
+                .map((r) => (
+                  <option key={r.visit_id} value={r.visit_id}>
+                    {r.container_no} ({r.slot_code}
+                    {r.tier ? `-${r.tier}` : ''} · {r.status})
+                  </option>
+                ))}
             </select>
             <div className="grid grid-cols-4 gap-2">
               {(['A', 'B', 'C', 'D'] as const).map((g) => (

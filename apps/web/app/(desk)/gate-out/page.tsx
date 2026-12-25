@@ -15,6 +15,8 @@ import {
   MapPin,
   Plus,
   Printer,
+  QrCode,
+  Search,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
@@ -122,6 +124,9 @@ function GateOutContent() {
   const [sealNo, setSealNo] = useState('');
   const [appointmentSlot, setAppointmentSlot] = useState<string>(APPOINTMENT_SLOTS[2]);
   const [compareSwipePct, setCompareSwipePct] = useState(50);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [stockFilter, setStockFilter] = useState<'all' | 'ready' | 'ro' | 'other'>('all');
+  const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; label: string } | null>(null);
   const [chargesExpanded, setChargesExpanded] = useState(true);
   const [paymentMode, setPaymentMode] = useState<'line' | 'upi' | 'cash' | 'card'>('line');
   const [paymentRef, setPaymentRef] = useState('');
@@ -166,6 +171,23 @@ function GateOutContent() {
         selectedRoEntry.ro.status === 'expired' ||
         selectedRoEntry.ro.valid_till < todayIst)
   );
+  const roValidityLabel = useMemo(() => {
+    if (!selectedRoEntry) return 'No Release Order selected';
+    if (isRoExpired) {
+      return `Expired (${selectedRoEntry.ro.valid_till})`;
+    }
+    const diffDays = Math.max(
+      0,
+      Math.round(
+        (new Date(`${selectedRoEntry.ro.valid_till}T00:00:00Z`).getTime() -
+          new Date(`${todayIst}T00:00:00Z`).getTime()) /
+          86_400_000
+      )
+    );
+    return diffDays === 0
+      ? `Valid till today (${selectedRoEntry.ro.valid_till})`
+      : `Valid till ${selectedRoEntry.ro.valid_till} · ${diffDays}d left`;
+  }, [selectedRoEntry, isRoExpired, todayIst]);
   const balanceLeft = selectedRoEntry
     ? selectedRoEntry.line.qty - selectedRoEntry.line.issued
     : selectedAuth
@@ -175,14 +197,14 @@ function GateOutContent() {
   const stock = useMemo(() => stockQuery.data ?? [], [stockQuery.data]);
   const slots = useMemo(() => slotsQuery.data ?? [], [slotsQuery.data]);
 
-  // True FIFO Pick List: oldest Gate-In first, RO-compatible size/grade flagged, real tiersAbove from slot_stack
+  // ALL placed containers in yard (True FIFO: oldest Gate-In first, RO-compatible flagged, real tiersAbove)
   const pickList = useMemo(() => {
     const slotByCode = new Map(slots.map((s) => [s.code, s]));
     const reqSize = selectedRoEntry ? Number(selectedRoEntry.line.size_type) : null;
     const reqGrade = selectedRoEntry?.line.grade;
 
     return stock
-      .filter((b) => b.status === 'Available' || b.status === 'Allocated')
+      .filter((b) => Boolean(b.slot_code))
       .map((b) => {
         const slot = b.slot_code ? slotByCode.get(b.slot_code) : undefined;
         const tiersAbove =
@@ -194,25 +216,92 @@ function GateOutContent() {
           !reqGrade || reqGrade === 'ANY' || (b.grade ?? '') === reqGrade;
         const lineMatch =
           !selectedRoEntry || b.owner_party_id === selectedRoEntry.ro.line_id;
+        const isReady = b.status === 'Available' || b.status === 'Allocated';
+        const isHold = b.status === 'On hold';
         return {
           box: b,
           tiersAbove,
           sizeMatch,
           gradeMatch,
           lineMatch,
+          isReady,
+          isHold,
           compatible: sizeMatch && gradeMatch && lineMatch,
-          pickStatus:
-            tiersAbove === 0 ? 'Free to pick' : `Blocked (${tiersAbove} above)`,
+          pickStatus: isHold
+            ? 'On hold (blocked)'
+            : tiersAbove === 0
+              ? 'Free to pick'
+              : `Blocked (${tiersAbove} above)`,
         };
       })
       .sort((a, b) => {
-        if (a.compatible !== b.compatible) return a.compatible ? -1 : 1;
+        if (selectedRoEntry && a.compatible !== b.compatible) return a.compatible ? -1 : 1;
         if ((a.box.status === 'Allocated') !== (b.box.status === 'Allocated')) {
           return a.box.status === 'Allocated' ? -1 : 1;
         }
+        if (a.isReady !== b.isReady) return a.isReady ? -1 : 1;
+        if (a.isHold !== b.isHold) return a.isHold ? 1 : -1;
         return new Date(a.box.in_at).getTime() - new Date(b.box.in_at).getTime();
       });
   }, [stock, slots, selectedRoEntry]);
+
+  const filterCounts = useMemo(() => {
+    let ready = 0;
+    let ro = 0;
+    let other = 0;
+    for (const c of pickList) {
+      if (c.isReady) ready += 1;
+      else other += 1;
+      if (selectedRoEntry && c.compatible) ro += 1;
+    }
+    return { all: pickList.length, ready, ro, other };
+  }, [pickList, selectedRoEntry]);
+
+  const filteredPickList = useMemo(() => {
+    const q = searchQuery.trim().toUpperCase();
+    return pickList.filter((cand) => {
+      if (stockFilter === 'ready' && !cand.isReady) return false;
+      if (stockFilter === 'ro' && (!selectedRoEntry || !cand.compatible)) return false;
+      if (stockFilter === 'other' && cand.isReady) return false;
+      if (!q) return true;
+      const b = cand.box;
+      return (
+        b.container_no.toUpperCase().includes(q) ||
+        (b.slot_code ?? '').toUpperCase().includes(q) ||
+        (b.owner_name ?? '').toUpperCase().includes(q) ||
+        (b.status ?? '').toUpperCase().includes(q) ||
+        (b.grade ?? '').toUpperCase().includes(q)
+      );
+    });
+  }, [pickList, stockFilter, selectedRoEntry, searchQuery]);
+
+  function handleSelectRoLine(nextLineId: string) {
+    setRoLineId(nextLineId);
+    if (nextLineId) setAuthId('');
+    const nextEntry = openRoLines.find((e) => e.line.id === nextLineId) ?? null;
+    if (!nextEntry) return;
+    const nextExpired =
+      nextEntry.ro.status === 'cancelled' ||
+      nextEntry.ro.status === 'expired' ||
+      nextEntry.ro.valid_till < todayIst;
+    if (nextExpired) return;
+    const reqSize = Number(nextEntry.line.size_type);
+    const reqGrade = nextEntry.line.grade;
+    const best = pickList.find(
+      (c) =>
+        !c.isHold &&
+        c.tiersAbove === 0 &&
+        c.box.owner_party_id === nextEntry.ro.line_id &&
+        c.box.size_ft === reqSize &&
+        (reqGrade === 'ANY' || (c.box.grade ?? '') === reqGrade)
+    );
+    if (best) {
+      setVisitId(best.box.visit_id);
+      setNoteMsg(
+        `FIFO box auto-selected: ${formatContainerNo(best.box.container_no)} (${best.box.slot_code ?? '—'}${best.box.tier ? `-${best.box.tier}` : ''})`
+      );
+    }
+  }
 
   const selectedCand = pickList.find((c) => c.box.visit_id === visitId) ?? null;
   const selectedBox =
@@ -365,7 +454,7 @@ function GateOutContent() {
   const checks = [
     {
       label: selectedRoEntry
-        ? `Release Order validity (valid till ${selectedRoEntry.ro.valid_till})`
+        ? `Order validity (${roValidityLabel})`
         : selectedAuth
           ? `Leasing Authority (${selectedAuth.number})`
           : 'Release Order / Authority selected (optional)',
@@ -379,11 +468,19 @@ function GateOutContent() {
       ok: balanceLeft === null || balanceLeft > 0,
     },
     {
-      label: 'Container selected & Available/Allocated (not on hold)',
-      ok: Boolean(
-        selectedBox &&
-          (selectedBox.status === 'Available' || selectedBox.status === 'Allocated')
-      ),
+      label: selectedRoEntry
+        ? `Container grade matches order (${selectedRoEntry.line.grade})`
+        : 'Container grade checked',
+      ok:
+        !selectedRoEntry ||
+        selectedRoEntry.line.grade === 'ANY' ||
+        selectedBox?.grade === selectedRoEntry.line.grade,
+    },
+    {
+      label: selectedBox
+        ? `Container status (${selectedBox.status}${selectedBox.status === 'On hold' ? ' — blocked' : ''})`
+        : 'Container selected',
+      ok: Boolean(selectedBox && selectedBox.status !== 'On hold'),
     },
     {
       label: selectedCand
@@ -392,12 +489,8 @@ function GateOutContent() {
       ok: !selectedCand || selectedCand.tiersAbove === 0,
     },
     {
-      label: `Truck number entered (${truckNo || 'missing'})`,
-      ok: Boolean(truckNo.trim()),
-    },
-    {
-      label: `Appointment window selected (${appointmentSlot})`,
-      ok: Boolean(appointmentSlot),
+      label: `Truck & 30-min gate window (${truckNo || 'missing'} · ${appointmentSlot})`,
+      ok: Boolean(truckNo.trim() && appointmentSlot),
     },
   ];
 
@@ -432,6 +525,10 @@ function GateOutContent() {
 
     if (isRoExpired) {
       setErrorMsg('Cannot release: Release Order has expired.');
+      return;
+    }
+    if (selectedBox.status === 'On hold') {
+      setErrorMsg('Cannot release: Container is On hold. Clear the hold before Gate Out.');
       return;
     }
     if (selectedCand && selectedCand.tiersAbove > 0) {
@@ -518,6 +615,7 @@ function GateOutContent() {
         queryClient.invalidateQueries({ queryKey: ['visit-charges', visitId] }),
         queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['release-orders', activeDepotId] }),
       ]);
     } finally {
@@ -594,6 +692,18 @@ function GateOutContent() {
               </div>
             </div>
             <LocationChip slotCode={released.releasedSlotCode} tier={released.releasedTier} size="lg" />
+          </div>
+
+          <div className="flex items-center gap-3 rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-800">
+            <QrCode className="h-9 w-9 shrink-0 text-[#0A1628] dark:text-white" />
+            <div>
+              <div className="font-semibold">
+                Gate Pass {released.gatePassNo ?? 'Ready'} · EIR {released.eirNo ?? 'Issued'}
+              </div>
+              <div className="text-slate-500">
+                Truck {released.truckNo} · Seal {released.sealNo} · Slot {released.appointmentSlot}
+              </div>
+            </div>
           </div>
 
           {/* Document Action Bar */}
@@ -832,10 +942,7 @@ function GateOutContent() {
                       <label className="mb-1 block text-slate-500">Release Order Line</label>
                       <select
                         value={roLineId}
-                        onChange={(e) => {
-                          setRoLineId(e.target.value);
-                          if (e.target.value) setAuthId('');
-                        }}
+                        onChange={(e) => handleSelectRoLine(e.target.value)}
                         className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"
                       >
                         <option value="">Select Release Order line (optional)</option>
@@ -881,8 +988,8 @@ function GateOutContent() {
                           <span className="inline-flex items-center gap-2">
                             <Clock className="h-4 w-4" />
                             {isRoExpired
-                              ? `Release blocked — expired (${selectedRoEntry.ro.valid_till})`
-                              : `Valid till ${selectedRoEntry.ro.valid_till}`}
+                              ? `Release blocked — ${roValidityLabel}`
+                              : roValidityLabel}
                           </span>
                           <span className="font-mono-code text-[11px]">
                             {selectedRoEntry.ro.booking_no || selectedRoEntry.ro.number}
@@ -922,22 +1029,90 @@ function GateOutContent() {
                 </>
               )}
 
-              {/* STEP 2 — Pick Container (True FIFO) */}
+              {/* STEP 2 — Pick Container (ALL Placed Containers · True FIFO) */}
               {step === 2 && (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-semibold">
-                      2. Pick Container (True FIFO · Oldest Gate-In First)
+                      2. Pick Container (All Placed Containers · FIFO Oldest First)
                     </h2>
-                    <span className="text-[11px] text-slate-500">{pickList.length} eligible containers</span>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Showing {filteredPickList.length} of {pickList.length} placed containers
+                    </span>
                   </div>
-                  <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
-                    {pickList.length === 0 ? (
+
+                  {/* Search + Filter Pills */}
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                      <input
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search container no, slot (e.g. A-01), line, or status…"
+                        className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setStockFilter('all')}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                          stockFilter === 'all'
+                            ? 'border-[#0A1628] bg-[#0A1628] text-white'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        All Placed ({filterCounts.all})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStockFilter('ready')}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                          stockFilter === 'ready'
+                            ? 'border-[#0A1628] bg-[#0A1628] text-white'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        Available / Allocated ({filterCounts.ready})
+                      </button>
+                      {selectedRoEntry && (
+                        <button
+                          type="button"
+                          onClick={() => setStockFilter('ro')}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                            stockFilter === 'ro'
+                              ? 'border-[#0A1628] bg-[#0A1628] text-white'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                          }`}
+                        >
+                          Matches RO ({filterCounts.ro})
+                        </button>
+                      )}
+                      {filterCounts.other > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setStockFilter('other')}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                            stockFilter === 'other'
+                              ? 'border-[#0A1628] bg-[#0A1628] text-white'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                          }`}
+                        >
+                          Wash / M&amp;R / PTI / Hold ({filterCounts.other})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+                    {filteredPickList.length === 0 ? (
                       <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-slate-500">
-                        No Available or Allocated containers in yard right now.
+                        {pickList.length === 0
+                          ? 'No placed containers in yard right now.'
+                          : 'No placed containers match your search or filter.'}
                       </div>
                     ) : (
-                      pickList.slice(0, 40).map((cand) => {
+                      filteredPickList.map((cand) => {
                         const c = cand.box;
                         const active = c.visit_id === visitId;
                         return (
@@ -958,30 +1133,29 @@ function GateOutContent() {
                                 : 'border-slate-200 hover:border-slate-400 dark:border-slate-700'
                             }`}
                           >
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-mono-code text-sm font-bold">
                                   {formatContainerNo(c.container_no)}
                                 </span>
-                                {c.status === 'Allocated' && (
-                                  <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800">
-                                    Allocated
-                                  </span>
-                                )}
+                                <StatusChip status={c.status} />
+                                <GradeChip grade={c.grade} />
                                 {cand.compatible && selectedRoEntry && (
                                   <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
                                     Matches RO
                                   </span>
                                 )}
                               </div>
-                              <div className="mt-0.5 text-slate-500">
-                                {c.size_ft ?? 20}&apos; · Grade {c.grade ?? '—'} · Gate-In{' '}
+                              <div className="mt-1 text-slate-500">
+                                {c.owner_name ?? '—'} · {c.size_ft ?? 20}&apos; · Gate-In{' '}
                                 {formatIstDateTime(c.in_at).slice(0, 10)} ({c.dwell_days_ist}d dwell) ·{' '}
                                 <span
                                   className={
-                                    cand.tiersAbove === 0
-                                      ? 'font-semibold text-emerald-700'
-                                      : 'font-semibold text-amber-700'
+                                    cand.isHold
+                                      ? 'font-semibold text-red-600'
+                                      : cand.tiersAbove === 0
+                                        ? 'font-semibold text-emerald-700'
+                                        : 'font-semibold text-amber-700'
                                   }
                                 >
                                   {cand.pickStatus}
@@ -989,7 +1163,7 @@ function GateOutContent() {
                               </div>
                             </div>
                             <div
-                              className="flex items-center gap-1.5"
+                              className="flex shrink-0 items-center gap-1.5"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <LocationChip slotCode={c.slot_code} tier={c.tier} />
@@ -1204,56 +1378,87 @@ function GateOutContent() {
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-semibold">
-                      4. Compare All 8 Angles (Gate-In Photos)
+                      4. Compare All 8 Angles (Gate-In vs Gate-Out)
                     </h2>
                     <div className="flex items-center gap-2 text-[11px]">
                       <SlidersHorizontal className="h-3.5 w-3.5 text-[#E88B2A]" />
-                      <span>Preview split:</span>
+                      <span>Swipe compare:</span>
                       <input
                         type="range"
                         min={0}
                         max={100}
                         value={compareSwipePct}
                         onChange={(e) => setCompareSwipePct(Number(e.target.value))}
-                        className="w-24 accent-[#E88B2A]"
-                        aria-label="Compare slider"
+                        className="w-28 accent-[#E88B2A]"
+                        aria-label="Swipe between Gate-In and Gate-Out photos"
                       />
+                      <span className="font-mono-code tabular-nums">{compareSwipePct}% Out</span>
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     {FIXED_PHOTO_ANGLES.map((ang) => {
-                      const match = realPhotos.find(
-                        (p) => normalizePhotoAngle(String(p.slot_code)) === ang.code
+                      const inMatch = realPhotos.find(
+                        (p) =>
+                          normalizePhotoAngle(String(p.slot_code)) === ang.code &&
+                          String(p.stage ?? '').toUpperCase() !== 'OUT'
+                      ) ?? realPhotos.find((p) => normalizePhotoAngle(String(p.slot_code)) === ang.code);
+                      const outMatch = realPhotos.find(
+                        (p) =>
+                          normalizePhotoAngle(String(p.slot_code)) === ang.code &&
+                          String(p.stage ?? '').toUpperCase() === 'OUT'
                       );
+                      const previewUrl = outMatch?.signed_url ?? inMatch?.signed_url ?? null;
                       return (
                         <div
                           key={ang.code}
                           className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700"
                         >
-                          <div className="relative flex h-28 items-center justify-center bg-slate-100 dark:bg-slate-800">
-                            {match?.signed_url ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={match.signed_url}
-                                alt={ang.label}
-                                className="h-full w-full object-cover"
-                              />
+                          <button
+                            type="button"
+                            disabled={!previewUrl}
+                            onClick={() =>
+                              previewUrl && setLightboxPhoto({ url: previewUrl, label: ang.label })
+                            }
+                            className="relative flex h-28 w-full items-center justify-center overflow-hidden bg-slate-100 text-left disabled:cursor-default dark:bg-slate-800"
+                          >
+                            {inMatch?.signed_url ? (
+                              <>
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={inMatch.signed_url}
+                                  alt={`In ${ang.label}`}
+                                  className="absolute inset-0 h-full w-full object-cover"
+                                />
+                                {outMatch?.signed_url && (
+                                  <div
+                                    className="absolute inset-0 overflow-hidden border-r-2 border-[#E88B2A]"
+                                    style={{ width: `${compareSwipePct}%` }}
+                                  >
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img
+                                      src={outMatch.signed_url}
+                                      alt={`Out ${ang.label}`}
+                                      className="h-full w-full object-cover"
+                                    />
+                                  </div>
+                                )}
+                              </>
                             ) : (
                               <span className="px-2 text-center text-[10px] text-slate-400">
                                 Not captured
                               </span>
                             )}
-                          </div>
+                          </button>
                           <div className="flex justify-between bg-slate-50 p-1.5 text-[10px] dark:bg-slate-800">
                             <span className="truncate font-semibold">{ang.code}</span>
                             <span
                               className={
-                                match?.signed_url
+                                inMatch?.signed_url
                                   ? 'font-semibold text-emerald-600'
                                   : 'text-slate-400'
                               }
                             >
-                              {match?.signed_url ? 'On file' : 'Pending'}
+                              {outMatch?.signed_url ? 'In + Out' : inMatch?.signed_url ? 'On file' : 'Pending'}
                             </span>
                           </div>
                         </div>
@@ -1507,7 +1712,13 @@ function GateOutContent() {
                     </button>
                     <button
                       type="button"
-                      disabled={!visitId || isRoExpired || submitting || (selectedCand !== null && selectedCand.tiersAbove > 0)}
+                      disabled={
+                        !visitId ||
+                        isRoExpired ||
+                        submitting ||
+                        selectedBox?.status === 'On hold' ||
+                        (selectedCand !== null && selectedCand.tiersAbove > 0)
+                      }
                       onClick={() => void handleRelease()}
                       className="inline-flex items-center gap-2 rounded-lg bg-[#E88B2A] px-5 py-2.5 font-semibold text-[#0A1628] hover:bg-[#d67d20] disabled:cursor-not-allowed disabled:opacity-45"
                     >
@@ -1597,6 +1808,35 @@ function GateOutContent() {
               </span>
             </div>
           </aside>
+        </div>
+      )}
+
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setLightboxPhoto(null)}
+        >
+          <div
+            className="relative max-h-[90vh] max-w-3xl overflow-hidden rounded-xl bg-slate-900 p-2 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 flex items-center justify-between px-2 text-xs font-semibold text-white">
+              <span>{lightboxPhoto.label}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxPhoto(null)}
+                className="rounded bg-white/15 px-2 py-1 hover:bg-white/25"
+              >
+                Close ✕
+              </button>
+            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxPhoto.url}
+              alt={lightboxPhoto.label}
+              className="max-h-[80vh] w-auto rounded-lg object-contain"
+            />
+          </div>
         </div>
       )}
     </div>
