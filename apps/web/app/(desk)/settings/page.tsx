@@ -484,7 +484,7 @@ function SettingsInner() {
             <div>
               <h2 className="text-sm font-semibold">Create Staff Account</h2>
               <p className="text-[11px] text-slate-500">
-                Give your surveyor or clerk a simple User ID (like <code className="font-mono-code">dinesh</code>), password, and 6-digit passkey — no UUIDs required.
+                Give your surveyor or clerk a simple User ID (like <code className="font-mono-code">staff1</code>), password, and 6-digit passkey — no UUIDs required.
               </p>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -492,14 +492,14 @@ function SettingsInner() {
                 required
                 value={newFullName}
                 onChange={(e) => setNewFullName(e.target.value)}
-                placeholder="Full name (e.g. Dinesh Chauhan)"
+                placeholder="Full name"
                 className="h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
               <input
                 required
                 value={newLoginId}
                 onChange={(e) => setNewLoginId(e.target.value)}
-                placeholder="User ID or Email (e.g. dinesh)"
+                placeholder="User ID or Email (e.g. staff1)"
                 className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
               <input

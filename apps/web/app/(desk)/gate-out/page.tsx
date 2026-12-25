@@ -1268,7 +1268,7 @@ function GateOutContent() {
                       <input
                         value={truckNo}
                         onChange={(e) => setTruckNo(e.target.value.toUpperCase())}
-                        placeholder="GJ-12-BV-9104"
+                        placeholder="e.g. XX-00-XX-0000"
                         className="font-mono-code h-10 w-full rounded-lg border border-slate-300 bg-transparent px-3 dark:border-slate-700"
                       />
                     </div>

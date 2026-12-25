@@ -137,7 +137,7 @@ export default function TransporterPortalPage() {
             </select>
             <input required type="datetime-local" value={hourSlot} onChange={(e) => setHourSlot(e.target.value)} className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
             <input value={containerNo} onChange={(e) => setContainerNo(e.target.value.toUpperCase())} placeholder="Container no (optional)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800" />
-            <input value={truckNo} onChange={(e) => setTruckNo(e.target.value.toUpperCase())} placeholder="Truck no (GJ12AT5432)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800" />
+            <input value={truckNo} onChange={(e) => setTruckNo(e.target.value.toUpperCase())} placeholder="Truck no (e.g. XX00XX0000)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800" />
             <select value={partyId} onChange={(e) => setPartyId(e.target.value)} className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-800">
               <option value="">Party (optional — auto-scoped for portal users)</option>
               {d.parties.map((p) => (
@@ -162,7 +162,7 @@ export default function TransporterPortalPage() {
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
-            <input required={direction === 'in'} value={containerNo} onChange={(e) => setContainerNo(e.target.value.toUpperCase())} placeholder={direction === 'in' ? 'Container no (MSKU1234567)' : 'Container no (optional)'} className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase sm:col-span-2 dark:border-slate-700 dark:bg-slate-800" />
+            <input required={direction === 'in'} value={containerNo} onChange={(e) => setContainerNo(e.target.value.toUpperCase())} placeholder={direction === 'in' ? 'Container no (e.g. ABCD1234567)' : 'Container no (optional)'} className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase sm:col-span-2 dark:border-slate-700 dark:bg-slate-800" />
             <input value={truckNo} onChange={(e) => setTruckNo(e.target.value.toUpperCase())} placeholder="Truck no" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800" />
             <input value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Driver name" className="h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
           </div>

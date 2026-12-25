@@ -1,50 +1,165 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Play, Plus, Send, Wrench } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import Link from 'next/link';
+import {
+  CheckCircle2,
+  FileText,
+  MapPin,
+  Play,
+  Plus,
+  Search,
+  Send,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useDailyStock, useMrData } from '@/lib/data';
+import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
 import { formatInrFromPaise } from '@/lib/domain/money';
 import { syncSend } from '@/lib/sync';
+
+interface DraftLine {
+  locCode: string;
+  damageCode: string;
+  repairCode: string;
+  labourRupees: string;
+  materialRupees: string;
+  payer: 'line' | 'party' | 'lessor' | 'lessee';
+}
+
+const EMPTY_LINE: DraftLine = {
+  locCode: '',
+  damageCode: '',
+  repairCode: '',
+  labourRupees: '',
+  materialRupees: '',
+  payer: 'line',
+};
+
+const PIPELINE_STAGES = [
+  'all',
+  'draft',
+  'sent',
+  'approved',
+  'partially_approved',
+  'under_repair',
+  'completed',
+  'rejected',
+] as const;
 
 export default function MrEstimatesPage() {
   const { activeDepotId } = useDepotSession();
   const mrQuery = useMrData(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
 
+  const [showDrawer, setShowDrawer] = useState(false);
   const [visitId, setVisitId] = useState('');
-  const [locCode, setLocCode] = useState('LS1N');
-  const [labourRupees, setLabourRupees] = useState('600');
-  const [materialRupees, setMaterialRupees] = useState('400');
-  const [payer, setPayer] = useState<'line' | 'party' | 'lessor' | 'lessee'>('line');
+  const [lines, setLines] = useState<DraftLine[]>([{ ...EMPTY_LINE }]);
+  const [stageFilter, setStageFilter] = useState<(typeof PIPELINE_STAGES)[number]>('all');
+  const [search, setSearch] = useState('');
   const [note, setNote] = useState<string | null>(null);
+
+  const estimates = mrQuery.data?.estimates ?? [];
+  const repairs = mrQuery.data?.repairs ?? [];
+  const stock = stockQuery.data ?? [];
+
+  const stockByVisit = useMemo(() => {
+    const map = new Map<string, (typeof stock)[number]>();
+    for (const s of stock) map.set(s.visit_id, s);
+    return map;
+  }, [stock]);
+
+  const repairByEstimate = useMemo(() => {
+    const map = new Map<string, (typeof repairs)[number]>();
+    for (const r of repairs) map.set(r.estimate_id, r);
+    return map;
+  }, [repairs]);
+
+  const previewTotals = useMemo(() => {
+    let subtotalPaise = 0;
+    for (const l of lines) {
+      subtotalPaise += Math.round((Number(l.labourRupees) || 0) * 100);
+      subtotalPaise += Math.round((Number(l.materialRupees) || 0) * 100);
+    }
+    const gstPaise = Math.round(subtotalPaise * 0.18);
+    return {
+      subtotalPaise,
+      gstPaise,
+      grandTotalPaise: subtotalPaise + gstPaise,
+    };
+  }, [lines]);
+
+  const stageCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: estimates.length };
+    for (const s of PIPELINE_STAGES) {
+      if (s !== 'all') counts[s] = 0;
+    }
+    for (const est of estimates) {
+      counts[est.status] = (counts[est.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [estimates]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return estimates.filter((est) => {
+      if (stageFilter !== 'all' && est.status !== stageFilter) return false;
+      if (!q) return true;
+      const cNo = est.visit?.container?.number ?? '';
+      const party = est.party?.short_name ?? est.party?.name ?? '';
+      return (
+        est.number.toLowerCase().includes(q) ||
+        cNo.toLowerCase().includes(q) ||
+        party.toLowerCase().includes(q)
+      );
+    });
+  }, [estimates, stageFilter, search]);
+
+  const kpis = useMemo(() => {
+    const pending = estimates.filter((e) => e.status === 'draft' || e.status === 'sent').length;
+    const underRepair = estimates.filter((e) => e.status === 'under_repair').length;
+    const approvedValue = estimates.reduce((sum, e) => sum + (e.approved_paise || 0), 0);
+    return { total: estimates.length, pending, underRepair, approvedValue };
+  }, [estimates]);
 
   async function handleCreateEstimate(e: FormEvent) {
     e.preventDefault();
     if (!activeDepotId || !visitId) return;
+    const validLines = lines
+      .filter((l) => l.locCode.trim() || Number(l.labourRupees) > 0 || Number(l.materialRupees) > 0)
+      .map((l) => ({
+        location_code: l.locCode.trim().toUpperCase(),
+        damage_code: l.damageCode.trim().toUpperCase() || undefined,
+        repair_code: l.repairCode.trim().toUpperCase() || undefined,
+        labour_paise: Math.round((Number(l.labourRupees) || 0) * 100),
+        material_paise: Math.round((Number(l.materialRupees) || 0) * 100),
+        payer: l.payer,
+      }));
+    if (validLines.length === 0) return;
     await syncSend(
       'estimate.create',
       {
         visit_id: visitId,
-        lines: [
-          {
-            location_code: locCode.trim().toUpperCase(),
-            labour_paise: Math.round((Number(labourRupees) || 0) * 100),
-            material_paise: Math.round((Number(materialRupees) || 0) * 100),
-            payer,
-          },
-        ],
+        lines: validLines,
       },
       { depotId: activeDepotId }
     );
     setVisitId('');
-    setNote('M&R Estimate draft saved on device.');
+    setLines([{ ...EMPTY_LINE }]);
+    setShowDrawer(false);
+    setNote('M&R Estimate draft saved on device — syncing to Supabase.');
   }
 
-  async function runEstimateCmd(type: 'estimate.send' | 'estimate.decide' | 'repair.start', estimateId: string, extra?: Record<string, unknown>) {
+  async function runEstimateCmd(
+    type: 'estimate.send' | 'estimate.decide' | 'repair.start',
+    estimateId: string,
+    extra?: Record<string, unknown>
+  ) {
     if (!activeDepotId) return;
     await syncSend(type, { estimate_id: estimateId, ...extra }, { depotId: activeDepotId });
     setNote(`${type} queued on device.`);
@@ -61,48 +176,217 @@ export default function MrEstimatesPage() {
     return <ErrorBanner message="Unable to load M&R estimates." onRetry={() => void mrQuery.refetch()} />;
   }
 
-  const estimates = mrQuery.data?.estimates ?? [];
-  const repairs = mrQuery.data?.repairs ?? [];
-  const stock = stockQuery.data ?? [];
-
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="font-display text-2xl font-bold">M&amp;R (Estimates &amp; Repairs)</h1>
-        <p className="text-xs text-slate-500">
-          Create estimates, auto-approve under contract limits, record line decisions, and track repair jobs
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-bold">M&amp;R (Estimates &amp; Repairs)</h1>
+          <p className="text-xs text-slate-500">
+            IICL repair estimates, line approval pipeline, auto-approval limits, and workshop repair jobs
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowDrawer((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#E88B2A] px-3.5 py-2 text-xs font-semibold text-[#0A1628] shadow-sm hover:bg-[#d97d1e]"
+        >
+          {showDrawer ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+          {showDrawer ? 'Close Form' : 'New Estimate'}
+        </button>
       </div>
 
-      {note && <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">{note}</div>}
-
-      <form onSubmit={handleCreateEstimate} className="grid grid-cols-1 gap-2.5 rounded-xl border border-[#E2DBD0] bg-white p-4 sm:grid-cols-2 lg:grid-cols-6 dark:border-slate-800 dark:bg-slate-900">
-        <select required value={visitId} onChange={(e) => setVisitId(e.target.value)} className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-800">
-          <option value="">Select container</option>
-          {stock.map((b) => (
-            <option key={b.visit_id} value={b.visit_id}>{formatContainerNo(b.container_no)}</option>
-          ))}
-        </select>
-        <input value={locCode} onChange={(e) => setLocCode(e.target.value)} placeholder="Location code (LS1N)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
-        <input type="number" min={0} value={labourRupees} onChange={(e) => setLabourRupees(e.target.value)} placeholder="Labour (₹)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
-        <input type="number" min={0} value={materialRupees} onChange={(e) => setMaterialRupees(e.target.value)} placeholder="Material (₹)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800" />
-        <select value={payer} onChange={(e) => setPayer(e.target.value as 'line' | 'party' | 'lessor' | 'lessee')} className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-800">
-          <option value="line">Payer: Shipping Line</option>
-          <option value="party">Payer: Party</option>
-          <option value="lessor">Payer: Lessor</option>
-          <option value="lessee">Payer: Lessee</option>
-        </select>
-        <button type="submit" className="inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-[#E88B2A] px-3 text-xs font-semibold text-[#0A1628]">
-          <Plus className="h-3.5 w-3.5" /> Draft Estimate
-        </button>
-      </form>
-
-      <div className="overflow-hidden rounded-xl border border-[#E2DBD0] bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="border-b border-[#E2DBD0] px-4 py-3 text-sm font-semibold dark:border-slate-800">
-          Estimates ({estimates.length})
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-[11px] font-medium text-slate-500">Total Estimates</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold">{kpis.total}</div>
         </div>
-        {estimates.length === 0 ? (
-          <EmptyTableState title="No estimates created yet" />
+        <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-[11px] font-medium text-slate-500">Pending Approval</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold text-amber-600">{kpis.pending}</div>
+        </div>
+        <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-[11px] font-medium text-slate-500">Under Repair</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold text-blue-600">{kpis.underRepair}</div>
+        </div>
+        <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="text-[11px] font-medium text-slate-500">Approved Value</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold text-emerald-600">
+            {formatInrFromPaise(kpis.approvedValue, { showDecimals: false })}
+          </div>
+        </div>
+      </div>
+
+      {note && (
+        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+          <span>{note}</span>
+          <button type="button" onClick={() => setNote(null)} className="text-emerald-700 hover:underline">Dismiss</button>
+        </div>
+      )}
+
+      {/* New Estimate IICL Builder Drawer */}
+      {showDrawer && (
+        <form
+          onSubmit={handleCreateEstimate}
+          className="space-y-3 rounded-xl border border-[#E88B2A]/40 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <Wrench className="h-4 w-4 text-[#E88B2A]" /> New Repair Estimate (IICL)
+            </div>
+            <select
+              required
+              value={visitId}
+              onChange={(e) => setVisitId(e.target.value)}
+              className="font-mono-code h-9 min-w-[260px] rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+            >
+              <option value="">Select in-yard container</option>
+              {stock.map((b) => (
+                <option key={b.visit_id} value={b.visit_id}>
+                  {formatContainerNo(b.container_no)} · {b.iso_code || b.type_group || '—'} · {b.owner_name || '—'}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            {lines.map((line, idx) => (
+              <div key={idx} className="grid grid-cols-2 gap-2 sm:grid-cols-7">
+                <input
+                  value={line.locCode}
+                  onChange={(e) =>
+                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, locCode: e.target.value } : x)))
+                  }
+                  placeholder="IICL Loc (e.g. LS1N)"
+                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                />
+                <input
+                  value={line.damageCode}
+                  onChange={(e) =>
+                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, damageCode: e.target.value } : x)))
+                  }
+                  placeholder="Damage (e.g. DT)"
+                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                />
+                <input
+                  value={line.repairCode}
+                  onChange={(e) =>
+                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, repairCode: e.target.value } : x)))
+                  }
+                  placeholder="Repair (e.g. SP)"
+                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={line.labourRupees}
+                  onChange={(e) =>
+                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, labourRupees: e.target.value } : x)))
+                  }
+                  placeholder="Labour ₹"
+                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  value={line.materialRupees}
+                  onChange={(e) =>
+                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, materialRupees: e.target.value } : x)))
+                  }
+                  placeholder="Material ₹"
+                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+                <select
+                  value={line.payer}
+                  onChange={(e) =>
+                    setLines((prev) =>
+                      prev.map((x, i) =>
+                        i === idx ? { ...x, payer: e.target.value as DraftLine['payer'] } : x
+                      )
+                    )
+                  }
+                  className="h-9 rounded-lg border border-[#E2DBD0] bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="line">Payer: Line</option>
+                  <option value="party">Payer: Party</option>
+                  <option value="lessor">Payer: Lessor</option>
+                  <option value="lessee">Payer: Lessee</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setLines((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
+                  disabled={lines.length <= 1}
+                  className="inline-flex h-9 items-center justify-center rounded-lg border border-[#E2DBD0] text-slate-500 hover:text-red-600 disabled:opacity-40 dark:border-slate-700"
+                  title="Remove line"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2DBD0] pt-3 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setLines((prev) => [...prev, { ...EMPTY_LINE }])}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] px-3 py-1.5 text-xs font-medium hover:border-[#E88B2A] dark:border-slate-700"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add IICL Line
+            </button>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <span className="font-mono-code text-slate-500">
+                Subtotal: {formatInrFromPaise(previewTotals.subtotalPaise)}
+              </span>
+              <span className="font-mono-code text-slate-500">
+                GST 18%: {formatInrFromPaise(previewTotals.gstPaise)}
+              </span>
+              <span className="font-mono-code font-bold text-[#0A1628] dark:text-white">
+                Est. Total: {formatInrFromPaise(previewTotals.grandTotalPaise)}
+              </span>
+              <button
+                type="submit"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 text-xs font-semibold text-[#0A1628]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Save Draft Estimate
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Pipeline Stage Filter Pills + Search */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PIPELINE_STAGES.map((stage) => (
+            <button
+              key={stage}
+              type="button"
+              onClick={() => setStageFilter(stage)}
+              className={`rounded-full px-3 py-1 text-[11px] font-semibold capitalize transition ${
+                stageFilter === stage
+                  ? 'bg-[#0A1628] text-white dark:bg-[#E88B2A] dark:text-[#0A1628]'
+                  : 'border border-[#E2DBD0] bg-white text-slate-600 hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+              }`}
+            >
+              {stage.replace('_', ' ')} ({stageCounts[stage] ?? 0})
+            </button>
+          ))}
+        </div>
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search estimate, container, line..."
+            className="h-9 w-full rounded-lg border border-[#E2DBD0] bg-white pr-3 pl-8 text-xs dark:border-slate-700 dark:bg-slate-900"
+          />
+        </div>
+      </div>
+
+      {/* Estimates Table */}
+      <div className="overflow-hidden rounded-xl border border-[#E2DBD0] bg-white dark:border-slate-800 dark:bg-slate-900">
+        {filtered.length === 0 ? (
+          <EmptyTableState title="No estimates match this stage" description="Create an estimate or switch stage filters." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -111,44 +395,84 @@ export default function MrEstimatesPage() {
                   <th className="px-3 py-2 font-semibold">Estimate</th>
                   <th className="px-3 py-2 font-semibold">Container</th>
                   <th className="px-3 py-2 font-semibold">Line</th>
-                  <th className="px-3 py-2 text-right font-semibold">Total</th>
+                  <th className="px-3 py-2 font-semibold">Location</th>
+                  <th className="px-3 py-2 text-right font-semibold">Estimated</th>
+                  <th className="px-3 py-2 text-right font-semibold">Approved</th>
                   <th className="px-3 py-2 font-semibold">Status</th>
+                  <th className="px-3 py-2 font-semibold">Created (IST)</th>
                   <th className="px-3 py-2 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {estimates.map((est) => {
-                  const activeRepair = repairs.find((r) => r.estimate_id === est.id && r.status === 'under_repair');
+                {filtered.map((est) => {
+                  const st = stockByVisit.get(est.visit_id);
+                  const activeRepair = repairByEstimate.get(est.id);
                   return (
-                    <tr key={est.id}>
+                    <tr key={est.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="font-mono-code px-3 py-2 font-semibold">{est.number}</td>
                       <td className="font-mono-code px-3 py-2">
                         {est.visit?.container?.number ? formatContainerNo(est.visit.container.number) : '—'}
+                        {est.visit?.container?.iso_code ? (
+                          <span className="ml-1.5 text-[10px] text-slate-400">{est.visit.container.iso_code}</span>
+                        ) : null}
                       </td>
                       <td className="px-3 py-2">{est.party?.short_name ?? est.party?.name ?? '—'}</td>
+                      <td className="px-3 py-2">
+                        {st?.slot_code ? (
+                          <Link
+                            href={`/map?loc=${encodeURIComponent(st.slot_code)}`}
+                            className="font-mono-code inline-flex items-center gap-1 rounded border border-[#E2DBD0] px-1.5 py-0.5 text-[11px] hover:border-[#E88B2A] dark:border-slate-700"
+                          >
+                            <MapPin className="h-3 w-3 text-[#E88B2A]" /> {st.slot_code}
+                          </Link>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="font-mono-code px-3 py-2 text-right tabular-nums">
                         {formatInrFromPaise(est.total_paise)}
                       </td>
+                      <td className="font-mono-code px-3 py-2 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {formatInrFromPaise(est.approved_paise)}
+                      </td>
                       <td className="px-3 py-2"><StatusChip status={est.status} /></td>
+                      <td className="font-mono-code px-3 py-2 text-slate-500">{formatIstDateTime(est.created_at)}</td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           {est.status === 'draft' && (
-                            <button type="button" onClick={() => void runEstimateCmd('estimate.send', est.id)} className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white">
+                            <button
+                              type="button"
+                              onClick={() => void runEstimateCmd('estimate.send', est.id)}
+                              className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white"
+                            >
                               <Send className="h-3 w-3" /> Send
                             </button>
                           )}
                           {est.status === 'sent' && (
-                            <button type="button" onClick={() => void runEstimateCmd('estimate.decide', est.id, { decision: 'approved' })} className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white">
+                            <button
+                              type="button"
+                              onClick={() => void runEstimateCmd('estimate.decide', est.id, { decision: 'approved' })}
+                              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white"
+                            >
                               <CheckCircle2 className="h-3 w-3" /> Approve
                             </button>
                           )}
-                          {(est.status === 'approved' || est.status === 'partially_approved') && !activeRepair && (
-                            <button type="button" onClick={() => void runEstimateCmd('repair.start', est.id)} className="inline-flex items-center gap-1 rounded bg-[#E88B2A] px-2 py-1 text-[11px] font-semibold text-[#0A1628]">
-                              <Play className="h-3 w-3" /> Start Repair
-                            </button>
-                          )}
-                          {activeRepair && (
-                            <button type="button" onClick={() => void handleRepairDone(activeRepair.id)} className="inline-flex items-center gap-1 rounded bg-[#2C7A72] px-2 py-1 text-[11px] font-semibold text-white">
+                          {(est.status === 'approved' || est.status === 'partially_approved') &&
+                            (!activeRepair || activeRepair.status !== 'under_repair') && (
+                              <button
+                                type="button"
+                                onClick={() => void runEstimateCmd('repair.start', est.id)}
+                                className="inline-flex items-center gap-1 rounded bg-[#E88B2A] px-2 py-1 text-[11px] font-semibold text-[#0A1628]"
+                              >
+                                <Play className="h-3 w-3" /> Start Repair
+                              </button>
+                            )}
+                          {activeRepair?.status === 'under_repair' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRepairDone(activeRepair.id)}
+                              className="inline-flex items-center gap-1 rounded bg-[#2C7A72] px-2 py-1 text-[11px] font-semibold text-white"
+                            >
                               <Wrench className="h-3 w-3" /> Finish Repair
                             </button>
                           )}
@@ -156,9 +480,9 @@ export default function MrEstimatesPage() {
                             href={`/api/docs/estimate/${encodeURIComponent(est.id)}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="rounded border border-[#E2DBD0] px-2 py-1 text-[11px] font-medium hover:border-[#E88B2A] dark:border-slate-700"
+                            className="inline-flex items-center gap-1 rounded border border-[#E2DBD0] px-2 py-1 text-[11px] font-medium hover:border-[#E88B2A] dark:border-slate-700"
                           >
-                            PDF
+                            <FileText className="h-3 w-3" /> PDF
                           </a>
                         </div>
                       </td>

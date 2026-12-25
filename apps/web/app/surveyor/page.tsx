@@ -1430,7 +1430,7 @@ export default function SurveyorPwaPage() {
                     value={containerNo}
                     onChange={(e) => setContainerNo(e.target.value.toUpperCase())}
                     maxLength={11}
-                    placeholder="MSKU4834521"
+                    placeholder="e.g. ABCD1234567"
                     className="font-mono-code h-11 w-full rounded-xl border border-slate-300 px-3 text-center text-base font-bold tracking-wider"
                   />
                   {containerNo.length > 0 && (
@@ -1488,7 +1488,7 @@ export default function SurveyorPwaPage() {
                 <input
                   value={truckNo}
                   onChange={(e) => setTruckNo(e.target.value.toUpperCase())}
-                  placeholder="Truck No (e.g. GJ-12-AT-5432)"
+                  placeholder="Truck No (e.g. XX-00-XX-0000)"
                   className="font-mono-code h-11 w-full rounded-xl border border-slate-300 px-3"
                 />
                 <input
@@ -1904,7 +1904,7 @@ export default function SurveyorPwaPage() {
               value={containerNo}
               onChange={(e) => setContainerNo(e.target.value.toUpperCase())}
               maxLength={11}
-              placeholder="MSKU4834521"
+              placeholder="e.g. ABCD1234567"
               className="font-mono-code h-11 w-full rounded-xl border border-slate-300 px-3 text-center text-base font-bold"
             />
             {containerNo.length > 0 && (
@@ -2002,7 +2002,7 @@ export default function SurveyorPwaPage() {
             <input
               value={markContainerNo}
               onChange={(e) => setMarkContainerNo(e.target.value.toUpperCase())}
-              placeholder="MSKU4834521"
+              placeholder="e.g. ABCD1234567"
               className="font-mono-code h-11 w-full rounded-xl border border-slate-300 px-3 font-bold"
             />
             {activeMarkBlock && (

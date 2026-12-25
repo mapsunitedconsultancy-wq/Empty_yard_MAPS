@@ -157,7 +157,7 @@ export default function MastersPage() {
         )}
         {tab === 'truck' && (
           <>
-            <input required value={f1} onChange={(e) => setF1(e.target.value)} placeholder="Truck no (GJ12AT5432)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase sm:col-span-2 dark:border-slate-700 dark:bg-slate-800" />
+            <input required value={f1} onChange={(e) => setF1(e.target.value)} placeholder="Truck no (e.g. XX00XX0000)" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase sm:col-span-2 dark:border-slate-700 dark:bg-slate-800" />
             <select value={f2} onChange={(e) => setF2(e.target.value)} className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs sm:col-span-2 dark:border-slate-700 dark:bg-slate-800">
               <option value="">Transporter (optional)</option>
               {transporters.map((tr) => <option key={tr.id} value={tr.id}>{tr.short_name ?? tr.name}</option>)}

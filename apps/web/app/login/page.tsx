@@ -409,7 +409,7 @@ export default function LoginPage() {
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@youryard.in or dinesh"
+                    placeholder="admin@youryard.in or staff1"
                     className="h-11 w-full rounded-xl border border-[#21375B] bg-[#081220] pl-10 pr-3 text-xs text-[#F4EFE6] placeholder-[#556379] outline-none transition-colors focus:border-[#E88B2A]"
                   />
                 </div>

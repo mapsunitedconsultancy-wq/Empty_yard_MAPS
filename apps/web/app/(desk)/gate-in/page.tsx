@@ -160,13 +160,13 @@ function GateInContent() {
   const [cleanliness, setCleanliness] = useState('needs_sweep');
   const [sendTo, setSendTo] = useState<'stack' | 'wash' | 'estimate' | 'pti'>('stack');
   const [sealNo, setSealNo] = useState('');
-  const [remarks, setRemarks] = useState('Sound, no structural damage found');
+  const [remarks, setRemarks] = useState('');
   const [damages, setDamages] = useState<DiagramDamagePoint[]>([]);
   const [damageFormOpen, setDamageFormOpen] = useState(false);
   const [newDmgCode, setNewDmgCode] = useState('DT');
-  const [newDmgComponent, setNewDmgComponent] = useState('Side Panel');
-  const [newDmgSizeCm, setNewDmgSizeCm] = useState('25');
-  const [newDmgRemark, setNewDmgRemark] = useState('Straighten & Paint');
+  const [newDmgComponent, setNewDmgComponent] = useState('');
+  const [newDmgSizeCm, setNewDmgSizeCm] = useState('');
+  const [newDmgRemark, setNewDmgRemark] = useState('');
 
   // Step 4 — Photos
   const [capturedPhotos, setCapturedPhotos] = useState<CapturedGatePhoto[]>([]);
@@ -1293,7 +1293,7 @@ function GateInContent() {
                           value={containerNo}
                           onChange={(e) => setContainerNo(e.target.value.toUpperCase())}
                           maxLength={11}
-                          placeholder="MSKU4834521"
+                          placeholder="e.g. ABCD1234567"
                           className="font-mono-code h-11 w-full rounded-lg border border-slate-300 bg-transparent px-3 text-base font-bold tracking-wider outline-none focus:border-[#0A1628] dark:border-slate-700"
                         />
                         <span
@@ -1354,7 +1354,7 @@ function GateInContent() {
                       <input
                         value={truckNo}
                         onChange={(e) => setTruckNo(e.target.value.toUpperCase())}
-                        placeholder="GJ-12-AT-5432"
+                        placeholder="e.g. XX-00-XX-0000"
                         className="font-mono-code h-11 w-full rounded-lg border border-slate-300 bg-transparent px-3 outline-none focus:border-[#0A1628] dark:border-slate-700"
                       />
                     </div>
@@ -1398,7 +1398,7 @@ function GateInContent() {
                       <input
                         value={driverLicence}
                         onChange={(e) => setDriverLicence(e.target.value)}
-                        placeholder="GJ12-2018-..."
+                        placeholder="Driving licence number"
                         className="font-mono-code h-11 w-full rounded-lg border border-slate-300 bg-transparent px-3 outline-none dark:border-slate-700"
                       />
                     </div>

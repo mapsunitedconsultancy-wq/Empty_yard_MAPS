@@ -271,7 +271,7 @@ export function TaxInvoiceDocument({ data }: { data: TaxInvoicePdfData }) {
             <Text style={{ fontSize: 6.8, fontWeight: 700, color: COLORS.slateMid }}>TERMS &amp; CONDITIONS</Text>
             <Text style={{ fontSize: 6.5, color: COLORS.slateMid, marginTop: mm(0.8) }}>
               1. Interest @ 18% p.a. applies on overdue balances after the due date.{'\n'}
-              2. Subject to Gandhidham jurisdiction only. E.&amp;O.E.
+              2. Subject to local depot jurisdiction only. E.&amp;O.E.
             </Text>
           </View>
           <SignatureBox

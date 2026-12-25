@@ -78,7 +78,7 @@ export default function PublicTrackPage() {
             required
             value={input}
             onChange={(e) => setInput(e.target.value.toUpperCase())}
-            placeholder="e.g. MSKU4834521"
+            placeholder="e.g. ABCD1234567"
             maxLength={14}
             className="font-mono-code h-11 flex-1 rounded-xl border border-[#E2DBD0] bg-white px-3.5 text-sm uppercase tracking-wider focus:border-[#E88B2A] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
           />
