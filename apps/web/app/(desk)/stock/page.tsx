@@ -50,8 +50,14 @@ function StockContent() {
   const [statusFilter, setStatusFilter] = useState('');
   const [blockFilter, setBlockFilter] = useState('');
   const [dwellFilter, setDwellFilter] = useState('');
-  const [photoFilter, setPhotoFilter] = useState('');
+  const [photoFilter, setPhotoFilter] = useState(searchParams.get('photo') ?? '');
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    const p = searchParams.get('photo') ?? '';
+    setPhotoFilter(p);
+    setPage(1);
+  }, [searchParams]);
 
   useEffect(() => {
     if (searchParams.get('mode') === 'find') {
@@ -87,7 +93,11 @@ function StockContent() {
       if (blockFilter && r.block_code !== blockFilter) return false;
       if (dwellFilter === '30+' && r.dwell_days_ist < 30) return false;
       if (dwellFilter === '60+' && r.dwell_days_ist < 60) return false;
-      if (photoFilter && r.photo_status !== photoFilter) return false;
+      if (photoFilter === 'pending') {
+        if (r.photo_status !== 'pending' && r.photo_status !== 'partial') return false;
+      } else if (photoFilter && r.photo_status !== photoFilter) {
+        return false;
+      }
       return true;
     });
   }, [rows, debounced, lineFilter, sizeFilter, gradeFilter, statusFilter, blockFilter, dwellFilter, photoFilter]);

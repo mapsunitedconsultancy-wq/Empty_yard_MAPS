@@ -243,7 +243,8 @@ export function useDepotSummary(depotId: string | null) {
         supabase
           .from('v_pending_photos')
           .select('*', { count: 'exact', head: true })
-          .eq('depot_id', depotId!),
+          .eq('depot_id', depotId!)
+          .not('slot_code', 'is', null),
         supabase
           .from('release_orders')
           .select('id', { count: 'exact', head: true })
@@ -354,14 +355,17 @@ export function useDashboardData(depotId: string | null) {
         }),
       ]);
 
-      const stock = (stockRes.data ?? []) as DailyStockRow[];
+      const stock = ((stockRes.data ?? []) as DailyStockRow[]).filter((r) => Boolean(r.slot_code));
+      const stockVisitIds = new Set(stock.map((r) => r.visit_id));
       const gateQueue = (gateQueueRes.data ?? []) as GateQueueRow[];
       const gateToday = (gateTodayRes.data ?? []) as Array<{
         direction: string;
         tx_date_ist: string;
         occurred_at: string;
       }>;
-      const pendingPhotos = (pendingPhotosRes.data ?? []) as PendingPhotoRow[];
+      const pendingPhotos = ((pendingPhotosRes.data ?? []) as PendingPhotoRow[]).filter(
+        (p) => Boolean(p.slot_code) && stockVisitIds.has(p.visit_id)
+      );
       const slotCapacity = slots.reduce((sum, s) => sum + (Number(s.max_tiers) || 0), 0);
 
       // Warm sibling screen caches so navigating from Dashboard to Stock/Gate/Photos is instant.
@@ -1597,7 +1601,7 @@ export function usePhotoArchiveData(depotId: string | null) {
           expires_at: string;
           created_at: string;
         }>,
-        pendingPhotos: rawPending as PendingPhotoRow[],
+        pendingPhotos: (rawPending as PendingPhotoRow[]).filter((p) => Boolean(p.slot_code)),
         warnings: [
           archivesRes.error ? `photo_archives: ${archivesRes.error.message}` : null,
           exportsRes.error ? `photo_exports: ${exportsRes.error.message}` : null,
@@ -2858,7 +2862,7 @@ export function useIntelligenceData(depotId: string | null) {
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const [stockRes, gateRes, dwellRes, mnrRes, pendingRes, arRes] = await Promise.all([
-        supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!),
+        supabase.from('v_report_daily_stock').select('*').eq('depot_id', depotId!).not('slot_code', 'is', null),
         supabase
           .from('v_report_daily_gate')
           .select('tx_date_ist, direction, owner_name')
@@ -2870,7 +2874,7 @@ export function useIntelligenceData(depotId: string | null) {
           .from('v_report_damage_mnr')
           .select('estimate_status, total_paise, approved_paise, party_name')
           .eq('depot_id', depotId!),
-        supabase.from('v_pending_photos').select('visit_id, is_overdue').eq('depot_id', depotId!),
+        supabase.from('v_pending_photos').select('visit_id, is_overdue').eq('depot_id', depotId!).not('slot_code', 'is', null),
         supabase.from('v_ar_ageing').select('total_due_paise, d90_plus_paise').eq('depot_id', depotId!),
       ]);
       if (stockRes.error) throw stockRes.error;

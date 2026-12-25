@@ -80,7 +80,7 @@ export default function DashboardPage() {
         title: `${data.estimatesAwaiting.length} estimate(s) awaiting approval`,
         detail: `${data.estimatesAwaiting[0]?.number ?? '—'} · ${formatInrFromPaise(data.estimatesAwaiting[0]?.total_paise ?? 0)}`,
         severity: 'warning',
-        href: '/stock',
+        href: '/mr',
       });
     }
     if (data.failedPti.length > 0) {
@@ -89,7 +89,7 @@ export default function DashboardPage() {
         title: `${data.failedPti.length} reefer PTI failure(s)`,
         detail: data.failedPti[0]?.alarms || 'Check reefer unit alarms',
         severity: 'critical',
-        href: '/stock',
+        href: '/pti',
       });
     }
     if (data.gateQueue.length > 0) {
@@ -98,7 +98,7 @@ export default function DashboardPage() {
         title: `${data.gateQueue.length} truck(s) waiting for survey`,
         detail: `${data.gateQueue[0]?.container_no ?? '—'} waiting ${data.gateQueue[0]?.wait_minutes ?? 0} min`,
         severity: data.gateQueue.length >= 4 ? 'warning' : 'info',
-        href: '/stock?mode=find',
+        href: '/pre-advice',
       });
     }
     const longStay = data.stock.filter((r) => r.dwell_days_ist >= 60);
@@ -117,7 +117,7 @@ export default function DashboardPage() {
         title: `${metrics.overduePhotos} Quick Survey photo(s) overdue`,
         detail: 'Pending yard photos past due time',
         severity: 'critical',
-        href: '/stock',
+        href: '/stock?photo=pending',
       });
     }
     return items.slice(0, 6);
@@ -254,23 +254,25 @@ export default function DashboardPage() {
       </div>
 
       {/* Pending Quick Survey Photos strip */}
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800 dark:bg-amber-950/30">
-        <div>
-          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-            Photos pending: {metrics.pendingPhotoCount}
-            {metrics.overduePhotos > 0 ? ` (${metrics.overduePhotos} overdue)` : ''}
+      {metrics.pendingPhotoCount > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800 dark:bg-amber-950/30">
+          <div>
+            <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+              Photos pending: {metrics.pendingPhotoCount}
+              {metrics.overduePhotos > 0 ? ` (${metrics.overduePhotos} overdue)` : ''}
+            </div>
+            <div className="mt-0.5 text-[11px] text-amber-800/80 dark:text-amber-300/80">
+              Quick Surveys waiting for yard photos · Pending photos never block Gate In or Gate Out.
+            </div>
           </div>
-          <div className="mt-0.5 text-[11px] text-amber-800/80 dark:text-amber-300/80">
-            Quick Surveys waiting for yard photos · Pending photos never block Gate In or Gate Out.
-          </div>
+          <Link
+            href="/stock?photo=pending"
+            className="shrink-0 rounded-lg bg-[#E88B2A] px-2.5 py-1 text-xs font-semibold text-[#0A1628]"
+          >
+            Review
+          </Link>
         </div>
-        <Link
-          href="/stock"
-          className="shrink-0 rounded-lg bg-[#E88B2A] px-2.5 py-1 text-xs font-semibold text-[#0A1628]"
-        >
-          Review
-        </Link>
-      </div>
+      )}
 
       {/* Row 2: Mini Yard Map + Needs Attention */}
       <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12">

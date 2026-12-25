@@ -14,6 +14,8 @@ function scheduleDashboardRefresh(queryClient: QueryClient, depotId: string): vo
     void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
     void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });
     void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
+    void queryClient.invalidateQueries({ queryKey: ['photo-archive', depotId] });
+    void queryClient.invalidateQueries({ queryKey: ['intelligence', depotId] });
   }, 2_000);
 }
 
