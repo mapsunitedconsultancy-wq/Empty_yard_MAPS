@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Calculator,
   CheckCircle2,
+  Copy,
   Download,
   GitCompare,
   History,
@@ -55,11 +56,14 @@ export default function TariffMasterPage() {
   const [compareCol, setCompareCol] = useState<string>('22G1');
   const [showHistory, setShowHistory] = useState(false);
 
-  // Matrix draft edits (keyed by chargeCode::slabFrom::sizeType -> rupees string)
+  // Matrix draft edits (keyed by chargeCode::slabFrom::sizeType -> rupees/days/pct string)
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
   const [validFrom, setValidFrom] = useState(() => istDateKey());
+  const [validTo, setValidTo] = useState('');
   const [gstPct, setGstPct] = useState('18');
-  const [billTo, setBillTo] = useState<'line' | 'party' | 'transporter'>('line');
+  const [sacOverride, setSacOverride] = useState('');
+  const [billToLiftOff, setBillToLiftOff] = useState<'line' | 'party' | 'transporter'>('line');
+  const [billToLiftOn, setBillToLiftOn] = useState<'line' | 'party' | 'transporter'>('line');
 
   // Create tariff form
   const [tariffName, setTariffName] = useState('');
@@ -92,7 +96,11 @@ export default function TariffMasterPage() {
   // Latest rate lookup per tariff -> chargeCode::slabFrom::sizeType
   const rateMapsByTariff = useMemo(() => {
     const out = new Map<string, Map<string, (typeof rates)[number]>>();
-    const sorted = [...rates].sort((a, b) => b.valid_from.localeCompare(a.valid_from));
+    const sorted = [...rates].sort(
+      (a, b) =>
+        b.valid_from.localeCompare(a.valid_from) ||
+        (b.created_at ?? '').localeCompare(a.created_at ?? '')
+    );
     for (const r of sorted) {
       let m = out.get(r.tariff_id);
       if (!m) {
@@ -117,12 +125,22 @@ export default function TariffMasterPage() {
   const todayIst = istDateKey();
 
   const tariffSummaryMeta = useMemo(() => {
-    const meta = new Map<string, { validFrom: string | null; validTo: string | null; count: number }>();
+    const meta = new Map<
+      string,
+      { validFrom: string | null; validTo: string | null; lastChanged: string | null; count: number }
+    >();
     for (const r of rates) {
-      const prev = meta.get(r.tariff_id) ?? { validFrom: null, validTo: null, count: 0 };
+      const prev = meta.get(r.tariff_id) ?? {
+        validFrom: null,
+        validTo: null,
+        lastChanged: null,
+        count: 0,
+      };
       prev.count += 1;
       if (!prev.validFrom || r.valid_from < prev.validFrom) prev.validFrom = r.valid_from;
       if (r.valid_to && (!prev.validTo || r.valid_to > prev.validTo)) prev.validTo = r.valid_to;
+      const changedAt = r.created_at ?? r.valid_from;
+      if (!prev.lastChanged || changedAt > prev.lastChanged) prev.lastChanged = changedAt;
       meta.set(r.tariff_id, prev);
     }
     return meta;
@@ -152,6 +170,7 @@ export default function TariffMasterPage() {
     if (!activeDepotId) return;
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['tariffs-data', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['gate-masters', activeDepotId] }),
       queryClient.invalidateQueries({ queryKey: ['masters-version', activeDepotId] }),
     ]);
   }
@@ -177,6 +196,12 @@ export default function TariffMasterPage() {
           (r) => r.chargeCode === chargeCode && r.slabFrom === Number(slabStr)
         );
         if (!rowDef) continue;
+        const rowBillTo =
+          rowDef.chargeCode === 'LIFT_OFF'
+            ? billToLiftOff
+            : rowDef.chargeCode === 'LIFT_ON'
+              ? billToLiftOn
+              : billToLiftOff;
         const cmdId = await syncSend(
           'tariff.add_rate',
           {
@@ -187,10 +212,11 @@ export default function TariffMasterPage() {
             ...(rowDef.slabTo !== null ? { slab_to_day: rowDef.slabTo } : {}),
             rate_paise: Math.round(val * 100),
             unit: rowDef.unit,
-            sac: rowDef.sac,
+            sac: sacOverride.trim() || rowDef.sac,
             gst_pct: Number(gstPct) || 18,
-            bill_to: billTo,
+            bill_to: rowBillTo,
             valid_from: validFrom,
+            ...(validTo ? { valid_to: validTo } : {}),
           },
           { depotId: activeDepotId }
         );
@@ -638,11 +664,12 @@ export default function TariffMasterPage() {
                   <tr>
                     <th className="p-2.5 text-left">Tariff Name</th>
                     <th className="p-2.5 text-left">Party</th>
-                    <th className="p-2.5 text-left">Kind</th>
+                    <th className="p-2.5 text-left">Party Type</th>
                     <th className="p-2.5 text-left">Valid From</th>
                     <th className="p-2.5 text-left">Valid To</th>
                     <th className="p-2.5 text-left">Status</th>
-                    <th className="p-2.5 text-right">Rates</th>
+                    <th className="p-2.5 text-left">Currency</th>
+                    <th className="p-2.5 text-left">Last Changed</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -650,6 +677,12 @@ export default function TariffMasterPage() {
                     const m = tariffSummaryMeta.get(t.id);
                     const exp = getExpiryBadge(m?.validTo, todayIst);
                     const isSel = activeTariff?.id === t.id;
+                    const partyTypeLabel =
+                      t.kind === 'cash'
+                        ? 'Standard'
+                        : t.party?.kind
+                          ? t.party.kind.replace(/_/g, ' ')
+                          : t.kind;
                     return (
                       <tr
                         key={t.id}
@@ -664,8 +697,8 @@ export default function TariffMasterPage() {
                         }`}
                       >
                         <td className="p-2.5 font-semibold">{t.name}</td>
-                        <td className="p-2.5">{t.party?.name ?? 'All Parties'}</td>
-                        <td className="p-2.5 uppercase">{t.kind}</td>
+                        <td className="p-2.5">{t.party?.name ?? 'Standard / Cash'}</td>
+                        <td className="p-2.5 capitalize">{partyTypeLabel}</td>
                         <td className="font-mono-code p-2.5">
                           {m?.validFrom ? formatIstDate(m.validFrom) : '—'}
                         </td>
@@ -687,8 +720,9 @@ export default function TariffMasterPage() {
                         <td className="p-2.5">
                           <StatusChip status={t.active ? 'active' : 'cancelled'} />
                         </td>
-                        <td className="font-mono-code p-2.5 text-right tabular-nums">
-                          {m?.count ?? 0}
+                        <td className="font-mono-code p-2.5">INR</td>
+                        <td className="font-mono-code p-2.5 text-slate-500">
+                          {m?.lastChanged ? `${formatIstDate(m.lastChanged.slice(0, 10))} (${m.count})` : '—'}
                         </td>
                       </tr>
                     );
@@ -718,6 +752,18 @@ export default function TariffMasterPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(() => {
+                    const stdTariff = tariffs.find((x) => x.kind === 'cash');
+                    return stdTariff && stdTariff.id !== activeTariff.id ? (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyFrom(stdTariff.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-medium dark:border-slate-700"
+                      >
+                        <Copy className="h-3.5 w-3.5" /> Copy from Standard
+                      </button>
+                    ) : null;
+                  })()}
                   <select
                     aria-label="Copy rates from another tariff"
                     defaultValue=""
@@ -795,14 +841,23 @@ export default function TariffMasterPage() {
                 </div>
               </div>
 
-              {/* Effective date / GST / Bill-To bar for appended edits */}
-              <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900/50">
+              {/* AI Studio Tariff Settings Panel */}
+              <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs sm:grid-cols-3 lg:grid-cols-6 dark:border-slate-800 dark:bg-slate-900/50">
                 <div>
-                  <label className="mb-0.5 block text-[11px] text-slate-500">Effective From (for new edits)</label>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">Valid From</label>
                   <input
                     type="date"
                     value={validFrom}
                     onChange={(e) => setValidFrom(e.target.value)}
+                    className="font-mono-code h-9 w-full rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">Valid To</label>
+                  <input
+                    type="date"
+                    value={validTo}
+                    onChange={(e) => setValidTo(e.target.value)}
                     className="font-mono-code h-9 w-full rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
                   />
                 </div>
@@ -819,14 +874,35 @@ export default function TariffMasterPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-0.5 block text-[11px] text-slate-500">Default Bill To</label>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">SAC Code Override</label>
+                  <input
+                    value={sacOverride}
+                    onChange={(e) => setSacOverride(e.target.value)}
+                    placeholder="Auto per head"
+                    className="font-mono-code h-9 w-full rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">Bill to (Gate In Lift-off)</label>
                   <select
-                    value={billTo}
-                    onChange={(e) => setBillTo(e.target.value as 'line' | 'party' | 'transporter')}
+                    value={billToLiftOff}
+                    onChange={(e) => setBillToLiftOff(e.target.value as 'line' | 'party' | 'transporter')}
                     className="h-9 w-full rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
                   >
                     <option value="line">Shipping Line</option>
-                    <option value="party">Party returning / taking box</option>
+                    <option value="party">Party returning box</option>
+                    <option value="transporter">Transporter</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] text-slate-500">Bill to (Gate Out Lift-on)</label>
+                  <select
+                    value={billToLiftOn}
+                    onChange={(e) => setBillToLiftOn(e.target.value as 'line' | 'party' | 'transporter')}
+                    className="h-9 w-full rounded border border-slate-300 bg-white px-2 dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <option value="line">Shipping Line</option>
+                    <option value="party">Party taking box</option>
                     <option value="transporter">Transporter</option>
                   </select>
                 </div>
@@ -861,7 +937,17 @@ export default function TariffMasterPage() {
                             <span>{row.label}</span>
                             {row.isLolo && (
                               <span className="font-mono-code rounded bg-[#E88B2A]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#9A4F04] dark:text-[#E88B2A]">
-                                SAC {row.sac} · {gstPct}% GST
+                                SAC {sacOverride.trim() || row.sac} · {gstPct}% GST
+                              </span>
+                            )}
+                            {row.valueKind === 'days' && (
+                              <span className="font-mono-code rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                days
+                              </span>
+                            )}
+                            {row.valueKind === 'pct' && (
+                              <span className="font-mono-code rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                %
                               </span>
                             )}
                           </div>

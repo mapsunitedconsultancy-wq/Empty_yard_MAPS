@@ -40,8 +40,7 @@ export const TARIFF_MATRIX_COLS = [
   '45G1', // 40HC
   '22R1', // 20RF
   '45R1', // 40RH
-  '22U1', // 20OT
-  '22T1', // 20TK
+  'SPECIAL', // Specials (OT / FR / TK)
 ] as const;
 
 export const TARIFF_MATRIX_LABELS: Record<(typeof TARIFF_MATRIX_COLS)[number], string> = {
@@ -50,8 +49,7 @@ export const TARIFF_MATRIX_LABELS: Record<(typeof TARIFF_MATRIX_COLS)[number], s
   '45G1': '40HC',
   '22R1': '20RF',
   '45R1': '40RH',
-  '22U1': '20OT',
-  '22T1': '20TK',
+  SPECIAL: 'Specials',
 };
 
 export interface TariffMatrixRowDef {
@@ -62,19 +60,28 @@ export interface TariffMatrixRowDef {
   slabFrom: number;
   slabTo: number | null;
   isLolo?: boolean;
+  valueKind?: 'currency' | 'days' | 'pct';
 }
 
 export const TARIFF_MATRIX_ROWS: readonly TariffMatrixRowDef[] = [
-  { chargeCode: 'LIFT_OFF', label: 'Lift-off (Gate In LOLO)', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null, isLolo: true },
-  { chargeCode: 'LIFT_ON', label: 'Lift-on (Gate Out LOLO)', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null, isLolo: true },
-  { chargeCode: 'STORAGE', label: 'Storage — Slab 1 (Days 1–7)', unit: 'per_day', sac: '996729', slabFrom: 1, slabTo: 7 },
-  { chargeCode: 'STORAGE', label: 'Storage — Slab 2 (Days 8–30)', unit: 'per_day', sac: '996729', slabFrom: 8, slabTo: 30 },
-  { chargeCode: 'STORAGE', label: 'Storage — Slab 3 (Days 31+)', unit: 'per_day', sac: '996729', slabFrom: 31, slabTo: null },
-  { chargeCode: 'SURVEY', label: 'Gate-In / Gate-Out Survey', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'LIFT_OFF', label: 'Lift-off (Gate In)', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null, isLolo: true },
+  { chargeCode: 'LIFT_ON', label: 'Lift-on (Gate Out)', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null, isLolo: true },
+  { chargeCode: 'FREE_DAYS', label: 'Free Days', unit: 'per_day', sac: '996729', slabFrom: 1, slabTo: null, valueKind: 'days' },
+  { chargeCode: 'STORAGE', label: 'Storage Slab 1 (up to Day 30 / day)', unit: 'per_day', sac: '996729', slabFrom: 1, slabTo: 30 },
+  { chargeCode: 'STORAGE', label: 'Storage Slab 2 (Day 31–60 / day)', unit: 'per_day', sac: '996729', slabFrom: 31, slabTo: 60 },
+  { chargeCode: 'STORAGE', label: 'Storage Slab 3 (Day 61+ / day)', unit: 'per_day', sac: '996729', slabFrom: 61, slabTo: null },
+  { chargeCode: 'SURVEY', label: 'Gate Survey / EIR', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'SWEEP', label: 'Sweeping', unit: 'per_box', sac: '998533', slabFrom: 1, slabTo: null },
   { chargeCode: 'WASH_WATER', label: 'Water Wash', unit: 'per_box', sac: '998533', slabFrom: 1, slabTo: null },
   { chargeCode: 'WASH_CHEM', label: 'Chemical Wash', unit: 'per_box', sac: '998533', slabFrom: 1, slabTo: null },
-  { chargeCode: 'PTI', label: 'Reefer PTI Check', unit: 'per_box', sac: '998719', slabFrom: 1, slabTo: null },
-  { chargeCode: 'SHIFT', label: 'Internal Yard Shift', unit: 'per_move', sac: '996719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'WASH_FOOD', label: 'Food-grade Wash', unit: 'per_box', sac: '998533', slabFrom: 1, slabTo: null },
+  { chargeCode: 'PTI', label: 'Reefer PTI', unit: 'per_box', sac: '998719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'REEFER_PLUG', label: 'Reefer Plug / Day', unit: 'per_day', sac: '996729', slabFrom: 1, slabTo: null },
+  { chargeCode: 'REPAIR_LABOUR', label: 'Repair Labour / Hr', unit: 'per_hour', sac: '998719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'MATERIAL_MARKUP', label: 'Material Mark-up %', unit: 'per_box', sac: '998719', slabFrom: 1, slabTo: null, valueKind: 'pct' },
+  { chargeCode: 'SHIFT', label: 'Yard Shift / Move', unit: 'per_move', sac: '996719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'DOCS_FEE', label: 'Documentation / EDI Fee', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null },
+  { chargeCode: 'NO_SHOW', label: 'Booking Cancellation / No-Show', unit: 'per_box', sac: '996719', slabFrom: 1, slabTo: null },
 ];
 
 export const SAC_REFERENCE_ROWS: ReadonlyArray<{
@@ -86,14 +93,20 @@ export const SAC_REFERENCE_ROWS: ReadonlyArray<{
 }> = [
   { code: 'LIFT_OFF', service: 'LOLO Lift-Off (Gate In Empty Return)', sac: '996719', unit: 'per_box', gstPct: 18 },
   { code: 'LIFT_ON', service: 'LOLO Lift-On (Gate Out Release)', sac: '996719', unit: 'per_box', gstPct: 18 },
+  { code: 'FREE_DAYS', service: 'Storage Free Days Allowance', sac: '996729', unit: 'days', gstPct: 0 },
   { code: 'STORAGE', service: 'Empty Container Yard Storage (Slab-wise)', sac: '996729', unit: 'per_day', gstPct: 18 },
   { code: 'SURVEY', service: 'IICL Gate-In / Gate-Out Condition Survey', sac: '996719', unit: 'per_box', gstPct: 18 },
+  { code: 'SWEEP', service: 'Dry Broom Sweeping', sac: '998533', unit: 'per_box', gstPct: 18 },
   { code: 'WASH_WATER', service: 'Interior High-Pressure Water Wash', sac: '998533', unit: 'per_box', gstPct: 18 },
   { code: 'WASH_CHEM', service: 'Chemical / Odour Removal Wash', sac: '998533', unit: 'per_box', gstPct: 18 },
-  { code: 'MR_REPAIR', service: 'M&R Structural Repair / Welding / Patch', sac: '998719', unit: 'per_job', gstPct: 18 },
+  { code: 'WASH_FOOD', service: 'Food-Grade Sanitized Wash', sac: '998533', unit: 'per_box', gstPct: 18 },
   { code: 'PTI', service: 'Reefer Pre-Trip Inspection (PTI)', sac: '998719', unit: 'per_box', gstPct: 18 },
-  { code: 'REEFER_PWR', service: 'Reefer Plug-in Electricity & Monitoring', sac: '996729', unit: 'per_day', gstPct: 18 },
+  { code: 'REEFER_PLUG', service: 'Reefer Plug-in Electricity & Monitoring', sac: '996729', unit: 'per_day', gstPct: 18 },
+  { code: 'REPAIR_LABOUR', service: 'M&R Repair Labour (Per Hour)', sac: '998719', unit: 'per_hour', gstPct: 18 },
+  { code: 'MATERIAL_MARKUP', service: 'M&R Spare Parts / Material Mark-up %', sac: '998719', unit: 'pct', gstPct: 18 },
   { code: 'SHIFT', service: 'Internal Yard Shunting / Restacking', sac: '996719', unit: 'per_move', gstPct: 18 },
+  { code: 'DOCS_FEE', service: 'Documentation / EDI Handling Fee', sac: '996719', unit: 'per_box', gstPct: 18 },
+  { code: 'NO_SHOW', service: 'Booking Cancellation / Truck No-Show Fee', sac: '996719', unit: 'per_box', gstPct: 18 },
 ];
 
 export interface TariffRateLite {

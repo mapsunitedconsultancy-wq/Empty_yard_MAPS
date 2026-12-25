@@ -653,14 +653,16 @@ export function useGateMasters(depotId: string | null) {
           .eq('depot_id', depotId!)
           .eq('charge_code', 'LIFT_OFF')
           .eq('active', true)
-          .order('valid_from', { ascending: false }),
+          .order('valid_from', { ascending: false })
+          .order('created_at', { ascending: false }),
         supabase
           .from('tariff_rates')
           .select('id, charge_code, size_type, rate_paise, sac, gst_pct, bill_to, unit, tariff:tariffs(name, scope, party_id)')
           .eq('depot_id', depotId!)
           .eq('charge_code', 'LIFT_ON')
           .eq('active', true)
-          .order('valid_from', { ascending: false }),
+          .order('valid_from', { ascending: false })
+          .order('created_at', { ascending: false }),
       ]);
 
       if (partiesRes.error) throw partiesRes.error;
@@ -2293,14 +2295,15 @@ export function useTariffsData(depotId: string | null) {
       const [tariffsRes, ratesRes, linksRes] = await Promise.all([
         supabase
           .from('tariffs')
-          .select('id, name, kind, party_id, contract_id, active, party:parties(name)')
+          .select('id, name, kind, party_id, contract_id, active, party:parties(name, kind)')
           .eq('depot_id', depotId!)
           .order('name'),
         supabase
           .from('tariff_rates')
-          .select('id, tariff_id, charge_code, size_type, slab_from_day, slab_to_day, rate_paise, unit, sac, gst_pct, bill_to, valid_from, valid_to')
+          .select('id, tariff_id, charge_code, size_type, slab_from_day, slab_to_day, rate_paise, unit, sac, gst_pct, bill_to, valid_from, valid_to, created_at')
           .eq('depot_id', depotId!)
-          .order('charge_code'),
+          .order('valid_from', { ascending: false })
+          .order('created_at', { ascending: false }),
         supabase
           .from('party_tariff_links')
           .select('id, party_id, relation, tariff_id, priority, party:parties!party_tariff_links_party_id_fkey(name), tariff:tariffs(name)')
@@ -2318,7 +2321,7 @@ export function useTariffsData(depotId: string | null) {
           party_id: string | null;
           contract_id: string | null;
           active: boolean;
-          party: { name?: string } | null;
+          party: { name?: string; kind?: string } | null;
         }>,
         rates: (ratesRes.data ?? []) as Array<{
           id: string;
@@ -2334,6 +2337,7 @@ export function useTariffsData(depotId: string | null) {
           bill_to: string;
           valid_from: string;
           valid_to: string | null;
+          created_at: string;
         }>,
         links: (linksRes.data ?? []) as Array<{
           id: string;
