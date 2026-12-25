@@ -9,7 +9,6 @@ import {
   MapPin,
   Plus,
   Search,
-  Sparkles,
   X,
   XCircle,
 } from 'lucide-react';
@@ -411,7 +410,7 @@ export default function WashingPage() {
                       <GradeChip grade={j.before_grade} />
                       {j.after_grade && j.after_grade !== j.before_grade && (
                         <>
-                          <Sparkles className="h-3 w-3 text-emerald-600" />
+                          <span className="text-xs font-bold text-emerald-600">→</span>
                           <GradeChip grade={j.after_grade} />
                         </>
                       )}

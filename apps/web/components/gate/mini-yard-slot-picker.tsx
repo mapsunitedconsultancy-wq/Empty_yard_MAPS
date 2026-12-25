@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Sparkles } from 'lucide-react';
+import { AlertCircle, CheckCircle2, MapPin } from 'lucide-react';
 import { LocationChip } from '@/components/ui/location-chip';
 import type { SlotStackRow, YardBlockRow } from '@/lib/data/types';
 import { getSlotFillColor } from '@/lib/domain/map-colors';
@@ -197,7 +197,7 @@ export function MiniYardSlotPicker({
         <div className="space-y-2 rounded-xl border border-[#E88B2A]/60 bg-amber-50/80 p-3 dark:bg-amber-950/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-[#E88B2A]" />
+              <MapPin className="h-4 w-4 shrink-0 text-[#E88B2A]" />
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[12px] font-semibold text-[#B5630F] dark:text-[#E88B2A]">
