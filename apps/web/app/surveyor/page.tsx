@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -11,17 +12,24 @@ import {
   ClipboardCheck,
   Delete,
   Download,
+  Droplets,
   FileText,
   Home,
   KeyRound,
   LayoutDashboard,
   Loader2,
+  LogOut,
+  Map as MapIcon,
   MapPin,
+  Menu,
   RefreshCw,
   RotateCw,
+  Search,
   ThermometerSnowflake,
   Upload,
   UploadCloud,
+  Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -46,6 +54,7 @@ import {
 import { formatIstDateTime, istDateKey } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo, validateIsoContainer } from '@/lib/domain/iso6346';
 import { suggestNextSlotTier } from '@/lib/domain/yard';
+import { isSurveyorOnlyRole } from '@/lib/domain/roles';
 import { SURVEYOR_I18N, type SurveyorLocale } from '@/lib/i18n/surveyor';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import {
@@ -119,8 +128,11 @@ interface SubmittedSummary {
 }
 
 export default function SurveyorPwaPage() {
+  const router = useRouter();
   const queryClient = useQueryClient();
-  const { activeDepotId, activeMembership, userEmail } = useDepotSession();
+  const { activeDepotId, activeMembership, userEmail, signOut } = useDepotSession();
+  const surveyorOnly = isSurveyorOnlyRole(activeMembership?.role);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const syncStatus = useSyncStatus();
   const configured = isSupabaseConfigured();
 
@@ -921,22 +933,29 @@ export default function SurveyorPwaPage() {
               <ArrowLeft className="h-4 w-4" />
             </button>
           ) : (
-            <Link
-              href="/dashboard"
-              title="Back to desk"
-              className="rounded-lg bg-white/10 p-1.5 text-[#E88B2A]"
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Open menu"
+              className="rounded-lg bg-white/10 p-1.5 text-[#E88B2A] hover:bg-white/20"
             >
-              <LayoutDashboard className="h-4 w-4" />
-            </Link>
+              <Menu className="h-4 w-4" />
+            </button>
           )}
           <div className="min-w-0">
             <div className="truncate text-xs font-bold">{t.appTitle}</div>
-            <Link
-              href="/dashboard"
-              className="block truncate text-[10px] text-[#E88B2A] hover:underline"
-            >
-              ← {t.backToDesk} · {displayName}
-            </Link>
+            {surveyorOnly ? (
+              <div className="block truncate text-[10px] text-[#E88B2A]">
+                {activeMembership?.depot?.name ?? 'Surveyor'} · {displayName}
+              </div>
+            ) : (
+              <Link
+                href="/dashboard"
+                className="block truncate text-[10px] text-[#E88B2A] hover:underline"
+              >
+                ← {t.backToDesk} · {displayName}
+              </Link>
+            )}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -2511,6 +2530,231 @@ export default function SurveyorPwaPage() {
         })}
       </nav>
 
+      {/* Surveyor Slide-Out Sidebar Drawer (strictly allowed components only) */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 flex">
+          <div className="flex h-full w-64 flex-col bg-[#0A1628] text-slate-200 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="font-display truncate text-base font-bold text-white">
+                  MAPS <span className="text-[#E88B2A]">Surveyor</span>
+                </div>
+                <div className="truncate text-[10px] text-slate-400">
+                  {activeMembership?.depot?.name ?? 'Field App'}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => setDrawerOpen(false)}
+                className="rounded-lg bg-white/10 p-1.5 text-slate-200 hover:bg-white/20"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <nav className="flex-1 space-y-3 overflow-y-auto px-2.5 py-3 text-xs">
+              <div className="space-y-0.5">
+                <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400">
+                  SURVEYOR TASKS
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScreen('home');
+                    setDrawerOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium ${screen === 'home' ? 'bg-[#E88B2A] font-bold text-[#0A1628]' : 'hover:bg-white/10'}`}
+                >
+                  <Home className="h-4 w-4" /> Home
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetGateInForm();
+                    setDrawerOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium ${screen === 'gate-in' ? 'bg-[#E88B2A] font-bold text-[#0A1628]' : 'hover:bg-white/10'}`}
+                >
+                  <Camera className="h-4 w-4" /> Gate-In Survey
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStockVisitId(stockRows[0]?.visit_id ?? '');
+                    setRemarks('');
+                    setScreen('gate-out');
+                    setDrawerOpen(false);
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium ${screen === 'gate-out' ? 'bg-[#E88B2A] font-bold text-[#0A1628]' : 'hover:bg-white/10'}`}
+                >
+                  <ClipboardCheck className="h-4 w-4" /> Gate-Out Survey
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStockVisitId(
+                      stockRows.find((r) => r.status.toLowerCase().includes('repair'))?.visit_id ??
+                        stockRows[0]?.visit_id ??
+                        ''
+                    );
+                    setRemarks('');
+                    setScreen('reinspect');
+                    setDrawerOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <RefreshCw className="h-4 w-4" /> Re-inspection
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedStockVisitId(
+                      stockRows.find((r) => (r.iso_code ?? '').includes('R'))?.visit_id ??
+                        stockRows[0]?.visit_id ??
+                        ''
+                    );
+                    setScreen('pti');
+                    setDrawerOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <ThermometerSnowflake className="h-4 w-4" /> Reefer PTI Check
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMarkContainerNo(stockRows[0]?.container_no ?? '');
+                    setScreen('mark-loc');
+                    setDrawerOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <MapPin className="h-4 w-4" /> Mark Location
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScreen('pending-photos');
+                    setDrawerOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <UploadCloud className="h-4 w-4" /> Pending Photos
+                  </span>
+                  <span className="font-mono-code rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                    {pendingPhotos.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScreen('my-surveys');
+                    setDrawerOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <FileText className="h-4 w-4" /> My Surveys ({surveys.length})
+                </button>
+              </div>
+
+              <div className="space-y-0.5 border-t border-white/10 pt-3">
+                <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-slate-400">
+                  YARD &amp; WORKSHOP
+                </div>
+                <Link
+                  href="/map"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <MapIcon className="h-4 w-4 text-[#E88B2A]" /> Yard Map
+                </Link>
+                <Link
+                  href="/surveys"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <ClipboardCheck className="h-4 w-4" /> EIR &amp; Surveys
+                </Link>
+                <Link
+                  href="/photo-archive"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <Camera className="h-4 w-4" /> Photo Archive
+                </Link>
+                <Link
+                  href="/washing"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <Droplets className="h-4 w-4" /> Washing
+                </Link>
+                <Link
+                  href="/mr"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <Wrench className="h-4 w-4" /> M&amp;R
+                </Link>
+                <Link
+                  href="/pti"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <ThermometerSnowflake className="h-4 w-4" /> Reefer PTI
+                </Link>
+                <Link
+                  href="/stock?mode=find"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <Search className="h-4 w-4" /> Find Container
+                </Link>
+              </div>
+              {!surveyorOnly && (
+                <div className="border-t border-white/10 pt-3">
+                  <Link
+                    href="/dashboard"
+                    onClick={() => setDrawerOpen(false)}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-[#E88B2A] hover:bg-white/10"
+                  >
+                    <LayoutDashboard className="h-4 w-4" /> Back to Admin Desk
+                  </Link>
+                </div>
+              )}
+            </nav>
+
+            <div className="space-y-2 border-t border-white/10 bg-[#07101E] p-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setPinMsg(null);
+                  setPinInput('');
+                  setScreen('pin');
+                  setDrawerOpen(false);
+                }}
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 text-xs font-semibold text-amber-300 hover:bg-white/10"
+              >
+                <KeyRound className="h-3.5 w-3.5" /> Switch 6-Digit PIN
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await signOut();
+                  router.push('/login');
+                }}
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 text-xs font-medium text-slate-200 hover:bg-white/10"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Sign Out
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 bg-black/50" onClick={() => setDrawerOpen(false)} />
+        </div>
+      )}
+
       {/* Shared Live Camera Modal (supports Capture All guided queue) */}
       <LiveCameraModal
         open={Boolean(cameraTarget)}
@@ -2568,12 +2812,14 @@ export default function SurveyorPwaPage() {
               <h1 className="font-display text-2xl font-bold text-[#0A1628]">
                 Surveyor Gate Phone App
               </h1>
-              <Link
-                href="/dashboard"
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:border-[#E88B2A]"
-              >
-                ← Back to Desk
-              </Link>
+              {!surveyorOnly && (
+                <Link
+                  href="/dashboard"
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:border-[#E88B2A]"
+                >
+                  ← Back to Desk
+                </Link>
+              )}
             </div>
             <p className="text-sm text-slate-600">
               Built for surveyors standing at the Gate Survey Bay and Empty Handler operators across the yard. Works one-handed with real rear-camera watermarked capture (zero GPS), yard-grid location pickers, offline queue sync, and a 6-digit passkey lock.
@@ -2615,21 +2861,37 @@ export default function SurveyorPwaPage() {
               <p>
                 Surveyors sign in once with their depot email &amp; password (redirects straight to{' '}
                 <code className="font-mono-code">/surveyor</code>), then unlock quickly using their
-                personal <strong>6-digit passkey</strong>. Assign or reset passkeys in{' '}
-                <Link href="/settings?tab=roles" className="font-semibold text-[#B5630F] underline">
-                  Settings → Users &amp; Roles
-                </Link>
-                .
+                personal <strong>6-digit passkey</strong>.
+                {!surveyorOnly && (
+                  <>
+                    {' '}
+                    Assign or reset passkeys in{' '}
+                    <Link href="/settings?tab=roles" className="font-semibold text-[#B5630F] underline">
+                      Settings → Users &amp; Roles
+                    </Link>
+                    .
+                  </>
+                )}
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2 pt-1">
-              <Link
-                href="/gate-in"
-                className="rounded-lg bg-[#0A1628] px-4 py-2 text-xs font-semibold text-white"
-              >
-                Open Gate-In Desk (See Live Sync) →
-              </Link>
+              {!surveyorOnly && (
+                <Link
+                  href="/gate-in"
+                  className="rounded-lg bg-[#0A1628] px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Open Gate-In Desk (See Live Sync) →
+                </Link>
+              )}
+              {surveyorOnly && (
+                <Link
+                  href="/map"
+                  className="rounded-lg bg-[#0A1628] px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Open Yard Map →
+                </Link>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2639,7 +2901,7 @@ export default function SurveyorPwaPage() {
                 }}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold hover:border-[#E88B2A]"
               >
-                Test 6-Digit Passkey Screen
+                {surveyorOnly ? 'Lock with 6-Digit Passkey' : 'Test 6-Digit Passkey Screen'}
               </button>
             </div>
           </div>

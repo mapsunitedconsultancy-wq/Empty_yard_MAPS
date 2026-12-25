@@ -1,22 +1,32 @@
 'use client';
 
 import React, { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { AppShell } from '@/components/layout/app-shell';
 import { useDepotSession } from '@/components/providers';
 import { PageSkeleton } from '@/components/ui/enterprise-states';
+import { isPathAllowedForRole } from '@/lib/domain/roles';
 
 export default function DeskLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { configured, loading, userEmail, memberships } = useDepotSession();
+  const pathname = usePathname();
+  const { configured, loading, userEmail, memberships, activeMembership } = useDepotSession();
 
   useEffect(() => {
     if (configured && !loading && !userEmail) {
       router.replace('/login');
     } else if (configured && !loading && userEmail && memberships.length === 0) {
       router.replace('/register');
+    } else if (
+      configured &&
+      !loading &&
+      userEmail &&
+      memberships.length > 0 &&
+      !isPathAllowedForRole(activeMembership?.role, pathname)
+    ) {
+      router.replace('/surveyor');
     }
-  }, [configured, loading, userEmail, memberships.length, router]);
+  }, [configured, loading, userEmail, memberships.length, activeMembership?.role, pathname, router]);
 
   if (configured && loading) {
     return (

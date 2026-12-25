@@ -5,16 +5,18 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, KeyRound, LayoutDashboard, LogIn, Search, UserPlus } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
+import { isSurveyorOnlyRole } from '@/lib/domain/roles';
 
 export default function HomePage() {
   const router = useRouter();
-  const { loading, userEmail } = useDepotSession();
+  const { loading, userEmail, activeMembership } = useDepotSession();
+  const homeHref = isSurveyorOnlyRole(activeMembership?.role) ? '/surveyor' : '/dashboard';
 
   useEffect(() => {
     if (!loading && userEmail) {
-      router.replace('/dashboard');
+      router.replace(homeHref);
     }
-  }, [loading, userEmail, router]);
+  }, [loading, userEmail, homeHref, router]);
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-[var(--bg-canvas)] p-4">

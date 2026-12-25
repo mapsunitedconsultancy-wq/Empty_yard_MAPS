@@ -24,6 +24,7 @@ import {
   normalizeLoginIdToEmail,
   validateEmail,
 } from '@/lib/domain/auth';
+import { isSurveyorOnlyMemberships } from '@/lib/domain/roles';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
 const RECOVERY_FLAG_KEY = 'eyp_password_recovery';
@@ -116,15 +117,12 @@ export default function LoginPage() {
       const roles = (mems ?? []).map((m) => String((m as { role?: string }).role ?? ''));
       if (roles.length === 0) {
         dest = '/register?step=profile';
-      } else if (
-        roles.includes('surveyor') &&
-        !roles.includes('super_admin') &&
-        !roles.includes('depot_manager')
-      ) {
+      } else if (isSurveyorOnlyMemberships(roles)) {
         dest = '/surveyor';
       } else if (
         roles.includes('handler') &&
         !roles.includes('super_admin') &&
+        !roles.includes('company_admin') &&
         !roles.includes('depot_manager')
       ) {
         dest = '/handler';

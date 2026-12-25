@@ -47,6 +47,7 @@ import {
 } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import { LiveSyncStatusPill } from '@/components/sync-status-pill';
+import { isPathAllowedForRole, isSurveyorOnlyRole } from '@/lib/domain/roles';
 import { cn } from '@/lib/utils';
 
 const GlobalSearchModal = dynamic(
@@ -212,10 +213,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ? { group: 'Operations', label: `Container ${decodeURIComponent(pathname.split('/')[2] ?? '')}` }
     : ROUTE_TITLES[pathname] ?? { group: 'Operations', label: 'Depot Desk' };
 
+  const surveyorOnly = isSurveyorOnlyRole(activeMembership?.role);
+  const homeHref = surveyorOnly ? '/surveyor' : '/dashboard';
+
   const sidebarContent = (
     <div className="flex h-full select-none flex-col bg-[#0A1628] text-slate-200">
       <div className="border-b border-white/10 px-4 pb-3 pt-4">
-        <Link href="/dashboard" className="block text-left">
+        <Link href={homeHref} className="block text-left">
           <div className="font-display whitespace-nowrap text-lg font-bold tracking-tight text-white">
             MAPS <span className="text-[#E88B2A]">Empty Yard Pro</span>
           </div>
@@ -247,7 +251,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav className="flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2.5">
+        {surveyorOnly && (
+          <Link
+            href="/surveyor"
+            onClick={() => setMobileMenuOpen(false)}
+            className="mb-1 flex w-full items-center gap-2.5 rounded-lg bg-[#E88B2A] px-2.5 py-2 text-xs font-bold text-[#0A1628]"
+          >
+            <Smartphone className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Surveyor Mobile App</span>
+          </Link>
+        )}
         {NAV_GROUPS.map((grp) => {
+          const visibleItems = grp.items.filter((it) =>
+            isPathAllowedForRole(activeMembership?.role, it.href)
+          );
+          if (visibleItems.length === 0) return null;
           const isCollapsed = Boolean(collapsed[grp.title]);
           return (
             <div key={grp.title}>
@@ -261,7 +279,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
               {!isCollapsed && (
                 <div className="mt-0.5 space-y-0.5">
-                  {grp.items.map((it) => {
+                  {visibleItems.map((it) => {
                     const basePath = it.href.split('?')[0] ?? it.href;
                     const active =
                       pathname === basePath ||
@@ -389,6 +407,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <LiveSyncStatusPill className="hidden sm:inline-flex" />
 
+            {!surveyorOnly && (
             <div className="relative">
               <button
                 type="button"
@@ -455,6 +474,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </>
               )}
             </div>
+            )}
 
             <button
               type="button"
@@ -466,7 +486,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
 
             <Link
-              href="/gate-in"
+              href={surveyorOnly ? '/surveyor' : '/gate-in'}
               className="hidden items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E88B2A] px-3 py-1.5 text-xs font-semibold text-[#0A1628] transition-colors hover:bg-[#d67d20] sm:inline-flex"
             >
               <Plus className="h-3.5 w-3.5" />
