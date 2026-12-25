@@ -15,7 +15,6 @@ import {
   EyeOff,
   Lock,
   Mail,
-  MapPin,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -35,19 +34,6 @@ import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/c
 
 type RegisterStep = 'OTP' | 'PROFILE' | 'PASSWORD' | 'SUCCESS';
 
-interface EmptyYardCatalogOption {
-  code: string;
-  name: string;
-  yard_code: string | null;
-  port_label: string;
-  city: string;
-  state_code: string;
-  state_name: string;
-  selectable: boolean;
-  status_label: string;
-  sort_order: number;
-}
-
 const STAGED_REG_KEY = 'eyp_staged_reg_v1';
 
 interface StagedRegState {
@@ -58,7 +44,6 @@ interface StagedRegState {
   fullName: string;
   phone: string;
   designation: string;
-  mtrCode: string;
   legalName: string;
   tradeName: string;
   gstin: string;
@@ -82,7 +67,6 @@ const INITIAL_STAGED: StagedRegState = {
   fullName: '',
   phone: '',
   designation: 'Managing Director / Super Admin',
-  mtrCode: '',
   legalName: '',
   tradeName: '',
   gstin: '',
@@ -125,10 +109,6 @@ export default function RegisterPage() {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [designation, setDesignation] = useState('Managing Director / Super Admin');
-  const [mtrCode, setMtrCode] = useState('');
-  const [yardOptions, setYardOptions] = useState<EmptyYardCatalogOption[]>([]);
-  const [yardsLoading, setYardsLoading] = useState(true);
-  const [yardsError, setYardsError] = useState<string | null>(null);
   const [legalName, setLegalName] = useState('');
   const [tradeName, setTradeName] = useState('');
   const [gstin, setGstin] = useState('');
@@ -155,58 +135,9 @@ export default function RegisterPage() {
   const [showSignInHint, setShowSignInHint] = useState(false);
   const [doneData, setDoneData] = useState<OnboardingResult | null>(null);
 
-  const selectedMtr =
-    yardOptions.find((m) => m.code === mtrCode && m.selectable) ??
-    yardOptions.find((m) => m.selectable) ??
-    null;
   const selectedState =
     INDIAN_STATES.find((s) => s.code === stateCode) ?? { code: '24', name: 'Gujarat' };
   const pwCheck = evaluatePasswordStrength(password, confirmPassword);
-
-  // Load Empty Yard catalog strictly from Supabase (zero hardcoded yard list or IDs)
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      setYardsLoading(true);
-      setYardsError(null);
-      try {
-        const res = await fetch('/api/auth/yards', { cache: 'no-store' });
-        const body = (await res.json()) as {
-          ok?: boolean;
-          error?: string;
-          yards?: EmptyYardCatalogOption[];
-        };
-        if (!active) return;
-        if (!res.ok || !body.ok || !Array.isArray(body.yards)) {
-          setYardOptions([]);
-          setYardsError(body.error || 'Could not load Empty Yards from Supabase.');
-          return;
-        }
-        const loadedYards = body.yards;
-        setYardOptions(loadedYards);
-        const firstSelectable = loadedYards.find((y) => y.selectable) ?? null;
-        if (firstSelectable) {
-          setMtrCode((prev) =>
-            prev && loadedYards.some((y) => y.code === prev && y.selectable)
-              ? prev
-              : firstSelectable.code
-          );
-          setCity((prev) => prev || firstSelectable.city);
-          setStateCode((prev) => prev || firstSelectable.state_code);
-        }
-      } catch {
-        if (active) {
-          setYardOptions([]);
-          setYardsError('Network error while loading Empty Yards from Supabase.');
-        }
-      } finally {
-        if (active) setYardsLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
 
   // Restore staged progress safely after mount (prevents SSR hydration mismatch)
   useEffect(() => {
@@ -223,7 +154,6 @@ export default function RegisterPage() {
             setFullName(s.fullName);
             setPhone(s.phone);
             setDesignation(s.designation);
-            setMtrCode(s.mtrCode || '');
             setLegalName(s.legalName);
             setTradeName(s.tradeName);
             setGstin(s.gstin);
@@ -288,7 +218,6 @@ export default function RegisterPage() {
         fullName,
         phone,
         designation,
-        mtrCode,
         legalName,
         tradeName,
         gstin,
@@ -316,7 +245,6 @@ export default function RegisterPage() {
     fullName,
     phone,
     designation,
-    mtrCode,
     legalName,
     tradeName,
     gstin,
@@ -356,10 +284,6 @@ export default function RegisterPage() {
       setErrorMsg('Supabase is not configured in this environment.');
       return;
     }
-    if (!selectedMtr) {
-      setErrorMsg('Please select an active Empty Yard from the dropdown first.');
-      return;
-    }
 
     const cleanEmail = email.trim().toLowerCase();
     const check = validateEmail(cleanEmail);
@@ -368,11 +292,6 @@ export default function RegisterPage() {
       return;
     }
 
-    if (!selectedMtr) {
-      setErrorMsg('Please select an active Empty Yard from the dropdown.');
-      setStep('PROFILE');
-      return;
-    }
     setLoading(true);
     try {
       // Server-side duplicate check (no anon SELECT on profiles/users)
@@ -430,11 +349,6 @@ export default function RegisterPage() {
       return;
     }
 
-    if (!selectedMtr) {
-      setErrorMsg('Please select an active Empty Yard from the dropdown.');
-      setStep('PROFILE');
-      return;
-    }
     setLoading(true);
     try {
       const supabase = getSupabaseBrowserClient();
@@ -506,10 +420,6 @@ export default function RegisterPage() {
       setStep('OTP');
       return;
     }
-    if (!selectedMtr) {
-      setErrorMsg('Please select an active Empty Yard from the dropdown.');
-      return;
-    }
     if (fullName.trim().length < 2) {
       setErrorMsg('Enter the Super Admin full legal name.');
       return;
@@ -563,11 +473,6 @@ export default function RegisterPage() {
       return;
     }
 
-    if (!selectedMtr) {
-      setErrorMsg('Please select an active Empty Yard from the dropdown.');
-      setStep('PROFILE');
-      return;
-    }
     setLoading(true);
     try {
       const supabase = getSupabaseBrowserClient();
@@ -592,8 +497,7 @@ export default function RegisterPage() {
           full_name: fullName.trim(),
           phone: normalizedPhone,
           designation: designation.trim() || 'Managing Director / Super Admin',
-          mtr_code: selectedMtr.code,
-          depot_name: selectedMtr.name,
+          depot_name: tradeName.trim() || legalName.trim(),
           legal_name: legalName.trim(),
           trade_name: tradeName.trim() || legalName.trim(),
           gstin: gstin.trim().toUpperCase(),
@@ -804,73 +708,9 @@ export default function RegisterPage() {
                     </div>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="register-yard-select-step1"
-                      className="mb-1.5 flex items-center justify-between text-xs font-semibold text-[#E88B2A]"
-                    >
-                      <span>Select Empty Yard *</span>
-                      <span className="font-mono-code text-[10px] font-normal text-[#A8A299]">
-                        Live from Supabase
-                      </span>
-                    </label>
-                    <select
-                      id="register-yard-select-step1"
-                      required
-                      disabled={yardsLoading || yardOptions.length === 0}
-                      value={selectedMtr?.code ?? ''}
-                      onChange={(e) => {
-                        const found = yardOptions.find(
-                          (y) => y.code === e.target.value && y.selectable
-                        );
-                        if (found) {
-                          setMtrCode(found.code);
-                          setCity(found.city);
-                          setStateCode(found.state_code);
-                        }
-                      }}
-                      className="h-11 w-full rounded-xl border-2 border-[#E88B2A]/40 bg-[#081220] px-3 text-xs text-[#F4EFE6] outline-none focus:border-[#E88B2A] disabled:opacity-60"
-                    >
-                      {yardsLoading && <option value="">Loading Empty Yards from Supabase…</option>}
-                      {!yardsLoading && yardOptions.length === 0 && (
-                        <option value="">No active Empty Yards available</option>
-                      )}
-                      {yardOptions.map((yard) => (
-                        <option
-                          key={yard.code}
-                          value={yard.code}
-                          disabled={!yard.selectable}
-                          className="bg-[#081220]"
-                        >
-                          {yard.selectable
-                            ? `${yard.name}${yard.yard_code ? ` (ID: ${yard.yard_code})` : ''} — ${yard.port_label}`
-                            : `${yard.name} — ${yard.port_label} (${yard.status_label})`}
-                        </option>
-                      ))}
-                    </select>
-                    {yardsError && (
-                      <p className="mt-1 text-[11px] text-red-400">{yardsError}</p>
-                    )}
-                    {selectedMtr && (
-                      <div className="mt-2.5 rounded-xl border border-[#1E3355] bg-[#081220] p-3 text-[11px] text-[#A8A299]">
-                        <div className="flex items-center gap-2 font-semibold text-[#F4EFE6]">
-                          <MapPin className="h-3.5 w-3.5 text-[#E88B2A]" />
-                          <span>
-                            {selectedMtr.name}
-                            {selectedMtr.yard_code ? ` · Yard ID: ${selectedMtr.yard_code}` : ''} —{' '}
-                            {selectedMtr.port_label}
-                          </span>
-                        </div>
-                        <p className="mt-1">
-                          Registering under {selectedMtr.name} connects your account to its live yard map, slots, containers, surveys, and operations workspace. Other yards are coming soon.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
                   <button
                     type="submit"
-                    disabled={loading || yardsLoading || !selectedMtr}
+                    disabled={loading}
                     className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E88B2A] to-[#D47B1C] text-xs font-bold text-slate-950 shadow-lg shadow-[#E88B2A]/20 transition hover:from-[#FF9A3C] hover:to-[#E88B2A] disabled:opacity-50"
                   >
                     {loading ? (
@@ -962,56 +802,6 @@ export default function RegisterPage() {
               </div>
 
               <form onSubmit={handleSaveProfileStep} className="space-y-4">
-                {/* Empty Yard selector (Supabase catalog: only Ocean Gate selectable, others Coming Soon) */}
-                <div className="space-y-2 rounded-xl border border-[#E88B2A]/35 bg-[#E88B2A]/10 p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label
-                      htmlFor="register-yard-select-step2"
-                      className="flex items-center gap-1.5 font-semibold text-[#F4EFE6]"
-                    >
-                      <MapPin className="h-4 w-4 text-[#E88B2A]" />
-                      Empty Yard Assignment *
-                    </label>
-                    {selectedMtr?.yard_code && (
-                      <span className="font-mono-code rounded bg-[#081220] px-2 py-0.5 text-[10px] font-bold text-[#E88B2A]">
-                        Yard ID: {selectedMtr.yard_code}
-                      </span>
-                    )}
-                  </div>
-                  <select
-                    id="register-yard-select-step2"
-                    required
-                    disabled={yardsLoading || yardOptions.length === 0}
-                    value={selectedMtr?.code ?? ''}
-                    onChange={(e) => {
-                      const found = yardOptions.find(
-                        (y) => y.code === e.target.value && y.selectable
-                      );
-                      if (found) {
-                        setMtrCode(found.code);
-                        setCity(found.city);
-                        setStateCode(found.state_code);
-                      }
-                    }}
-                    className="h-10 w-full rounded-lg border border-[#E88B2A]/40 bg-[#081220] px-3 text-xs text-[#F4EFE6] outline-none focus:border-[#E88B2A] disabled:opacity-60"
-                  >
-                    {yardsLoading && <option value="">Loading Empty Yards…</option>}
-                    {yardOptions.map((yard) => (
-                      <option
-                        key={yard.code}
-                        value={yard.code}
-                        disabled={!yard.selectable}
-                        className="bg-[#081220]"
-                      >
-                        {yard.selectable
-                          ? `${yard.name}${yard.yard_code ? ` (ID: ${yard.yard_code})` : ''} — ${yard.port_label}`
-                          : `${yard.name} — ${yard.port_label} (${yard.status_label})`}
-                      </option>
-                    ))}
-                  </select>
-                  {yardsError && <p className="text-[11px] text-red-300">{yardsError}</p>}
-                </div>
-
                 {/* Super Admin Identity */}
                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                   <div>
@@ -1252,7 +1042,7 @@ export default function RegisterPage() {
                   Set Super Admin Password
                 </h1>
                 <p className="mt-1 text-xs text-[#A8A299]">
-                  Create a strong password for <strong className="font-mono-code text-[#F4EFE6]">{email}</strong> and connect to <strong className="text-[#E88B2A]">{selectedMtr?.name ?? 'your selected yard'}</strong>.
+                  Create a strong password for <strong className="font-mono-code text-[#F4EFE6]">{email}</strong> to activate your Super Admin account.
                 </p>
               </div>
 
@@ -1352,7 +1142,7 @@ export default function RegisterPage() {
                       </>
                     ) : (
                       <>
-                        <span>Activate {selectedMtr?.name ?? 'Empty Yard'} Access</span>
+                        <span>Create Super Admin Account</span>
                         <ArrowRight className="h-4 w-4" />
                       </>
                     )}
