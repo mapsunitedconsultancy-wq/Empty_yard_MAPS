@@ -133,6 +133,26 @@ export default function SurveyorPwaPage() {
   const { activeDepotId, activeMembership, userEmail, signOut } = useDepotSession();
   const surveyorOnly = isSurveyorOnlyRole(activeMembership?.role);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isDesktopFrame, setIsDesktopFrame] = useState(false);
+
+  // Only show the PC phone-mockup + QR card on real desktop browsers (>=1024px, non-mobile/non-touch).
+  // Mobile browsers (portrait, landscape/horizontal, or "Desktop site" mode) always render full-screen.
+  useEffect(() => {
+    const check = () => {
+      const ua = navigator.userAgent || '';
+      const isMobileUa =
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua);
+      const isTouchOnly = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+      setIsDesktopFrame(!isMobileUa && !isTouchOnly && window.innerWidth >= 1024);
+    };
+    check();
+    window.addEventListener('resize', check);
+    window.addEventListener('orientationchange', check);
+    return () => {
+      window.removeEventListener('resize', check);
+      window.removeEventListener('orientationchange', check);
+    };
+  }, []);
   const syncStatus = useSyncStatus();
   const configured = isSupabaseConfigured();
 
@@ -2790,13 +2810,18 @@ export default function SurveyorPwaPage() {
     </div>
   );
 
+  if (!isDesktopFrame) {
+    return (
+      <div className="h-[100dvh] w-full overflow-hidden bg-[#F4EFE6]">
+        {phoneContent}
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F4EFE6]">
-      {/* Mobile (<640px): full-screen thumb-friendly PWA */}
-      <div className="h-[100dvh] w-full sm:hidden">{phoneContent}</div>
-
-      {/* Desktop (>=640px): exact Remix phone frame + QR launch panel (Screenshot 2) */}
-      <div className="mx-auto hidden max-w-6xl grid-cols-12 items-start gap-6 p-6 sm:grid">
+      {/* Desktop (>=1024px, non-mobile browser): exact Remix phone frame + QR launch panel */}
+      <div className="mx-auto grid max-w-6xl grid-cols-12 items-start gap-6 p-6">
         <div className="col-span-5 flex justify-center">
           <div className="flex h-[740px] w-[385px] flex-col overflow-hidden rounded-[40px] border-[10px] border-[#0A1628] bg-[#0A1628] shadow-2xl">
             <div className="flex h-5 shrink-0 items-center justify-center bg-[#0A1628]">
