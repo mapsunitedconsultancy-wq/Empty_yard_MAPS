@@ -1928,7 +1928,7 @@ export function useInvoicesData(depotId: string | null) {
         )
         .eq('depot_id', depotId!)
         .order('created_at', { ascending: false })
-        .limit(120);
+        .limit(150);
       if (error) throw error;
       return (data ?? []) as Array<{
         id: string;
@@ -1958,6 +1958,67 @@ export function useInvoicesData(depotId: string | null) {
   });
 }
 
+export function useInvoiceLines(invoiceId: string | null) {
+  return useQuery({
+    queryKey: ['invoice-lines', invoiceId],
+    enabled: Boolean(invoiceId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('invoice_lines')
+        .select(
+          'id, invoice_id, charge_id, description, sac, qty, rate_paise, taxable_paise, gst_pct, cgst_paise, sgst_paise, igst_paise, total_paise'
+        )
+        .eq('invoice_id', invoiceId!)
+        .order('created_at', { ascending: true });
+      if (error) throw error;
+      return (data ?? []) as Array<{
+        id: string;
+        invoice_id: string;
+        charge_id: string | null;
+        description: string;
+        sac: string;
+        qty: number;
+        rate_paise: number;
+        taxable_paise: number;
+        gst_pct: number;
+        cgst_paise: number;
+        sgst_paise: number;
+        igst_paise: number;
+        total_paise: number;
+      }>;
+    },
+  });
+}
+
+export function useUnbilledChargeCounts(depotId: string | null) {
+  return useQuery({
+    queryKey: ['unbilled-charge-counts', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('charges')
+        .select('bill_to_party_id, taxable_paise')
+        .eq('depot_id', depotId!)
+        .eq('status', 'unbilled')
+        .limit(1000);
+      if (error) throw error;
+      const byParty = new Map<string, { count: number; taxablePaise: number }>();
+      for (const row of data ?? []) {
+        const key = row.bill_to_party_id ? String(row.bill_to_party_id) : '__none__';
+        const prev = byParty.get(key) ?? { count: 0, taxablePaise: 0 };
+        prev.count += 1;
+        prev.taxablePaise += Number(row.taxable_paise ?? 0);
+        byParty.set(key, prev);
+      }
+      return Object.fromEntries(byParty.entries());
+    },
+  });
+}
+
 export function useDamageRecoveryData(depotId: string | null) {
   return useQuery({
     queryKey: ['damage-recovery', depotId],
@@ -1965,11 +2026,11 @@ export function useDamageRecoveryData(depotId: string | null) {
     staleTime: 15_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [linesRes, chargesRes] = await Promise.all([
+      const [linesRes, chargesRes, receiptsRes] = await Promise.all([
         supabase
           .from('estimate_lines')
           .select(
-            'id, estimate_id, location_code, component, damage_code, method_code, payer, line_status, line_total_paise, estimate:estimates(number, visit:container_visits(container:containers(number)))'
+            'id, estimate_id, location_code, component, damage_code, method_code, payer, line_status, line_total_paise, estimate:estimates(number, visit_id, visit:container_visits(id, container:containers(number)))'
           )
           .eq('depot_id', depotId!)
           .neq('payer', 'line')
@@ -1982,22 +2043,99 @@ export function useDamageRecoveryData(depotId: string | null) {
           .eq('status', 'unbilled')
           .order('created_at', { ascending: false })
           .limit(100),
+        supabase
+          .from('cash_receipts')
+          .select(
+            'id, visit_id, number, mode, amount_paise, reference, status, paid_at, created_at, visit:container_visits(container:containers(number))'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(100),
       ]);
       if (linesRes.error) throw linesRes.error;
       if (chargesRes.error) throw chargesRes.error;
+
+      // Load real signed Gate-In damage photos for recovery estimate lines (max 4 per visit)
+      const rawLines = linesRes.data ?? [];
+      const visitIds = Array.from(
+        new Set(
+          rawLines
+            .map((l) => {
+              const est = (Array.isArray(l.estimate) ? l.estimate[0] : l.estimate) as {
+                visit_id?: string | null;
+              } | null;
+              return est?.visit_id ? String(est.visit_id) : '';
+            })
+            .filter(Boolean)
+        )
+      ).slice(0, 30);
+
+      const photosByVisit: Record<
+        string,
+        Array<{ id: string; slot_code: string; signed_url: string }>
+      > = {};
+
+      if (visitIds.length > 0) {
+        const phRes = await supabase
+          .from('photos')
+          .select('id, visit_id, slot_code, storage_path')
+          .eq('depot_id', depotId!)
+          .eq('is_current', true)
+          .in('visit_id', visitIds)
+          .limit(120);
+        if (!phRes.error && (phRes.data ?? []).length > 0) {
+          const picked = (phRes.data ?? []).filter((p) => {
+            if (!p.visit_id || !p.storage_path) return false;
+            const list = photosByVisit[String(p.visit_id)] ?? [];
+            return list.length < 4;
+          });
+          await Promise.all(
+            picked.map(async (p) => {
+              const vid = String(p.visit_id);
+              const { data: signed } = await supabase.storage
+                .from('photos')
+                .createSignedUrl(String(p.storage_path), 1800);
+              if (signed?.signedUrl) {
+                if (!photosByVisit[vid]) photosByVisit[vid] = [];
+                if (photosByVisit[vid].length < 4) {
+                  photosByVisit[vid].push({
+                    id: String(p.id),
+                    slot_code: String(p.slot_code),
+                    signed_url: signed.signedUrl,
+                  });
+                }
+              }
+            })
+          );
+        }
+      }
+
       return {
-        recoveryLines: (linesRes.data ?? []) as Array<{
-          id: string;
-          estimate_id: string;
-          location_code: string;
-          component: string;
-          damage_code: string;
-          method_code: string;
-          payer: string;
-          line_status: string;
-          line_total_paise: number;
-          estimate: { number?: string; visit?: { container?: { number?: string } | null } | null } | null;
-        }>,
+        recoveryLines: rawLines.map((l) => {
+          const est = (Array.isArray(l.estimate) ? l.estimate[0] : l.estimate) as {
+            number?: string;
+            visit_id?: string | null;
+            visit?: { id?: string; container?: { number?: string } | null } | null;
+          } | null;
+          return {
+            id: String(l.id),
+            estimate_id: String(l.estimate_id),
+            location_code: String(l.location_code),
+            component: String(l.component),
+            damage_code: String(l.damage_code),
+            method_code: String(l.method_code),
+            payer: String(l.payer),
+            line_status: String(l.line_status),
+            line_total_paise: Number(l.line_total_paise),
+            visit_id: est?.visit_id ?? est?.visit?.id ?? null,
+            estimate: est
+              ? {
+                  number: est.number,
+                  visit: est.visit,
+                }
+              : null,
+          };
+        }),
         unbilledCharges: (chargesRes.data ?? []) as Array<{
           id: string;
           visit_id: string;
@@ -2007,6 +2145,25 @@ export function useDamageRecoveryData(depotId: string | null) {
           reason: string | null;
           created_at: string;
         }>,
+        cashReceipts: (receiptsRes.error ? [] : (receiptsRes.data ?? [])).map((rc) => {
+          const vis = (Array.isArray(rc.visit) ? rc.visit[0] : rc.visit) as {
+            container?: { number?: string } | Array<{ number?: string }> | null;
+          } | null;
+          const cnt = Array.isArray(vis?.container) ? vis?.container[0] : vis?.container;
+          return {
+            id: String(rc.id),
+            visit_id: String(rc.visit_id),
+            number: String(rc.number),
+            mode: String(rc.mode),
+            amount_paise: Number(rc.amount_paise),
+            reference: (rc.reference as string | null) ?? null,
+            status: String(rc.status),
+            paid_at: (rc.paid_at as string | null) ?? null,
+            created_at: String(rc.created_at),
+            container_no: cnt?.number ? String(cnt.number) : null,
+          };
+        }),
+        photosByVisit,
       };
     },
   });

@@ -75,9 +75,30 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
       break;
     case 'master.changed':
-    case 'tariff.changed':
     case 'contract.changed':
       void queryClient.invalidateQueries({ queryKey: ['masters-version', depotId] });
+      break;
+    case 'tariff.changed':
+      void queryClient.invalidateQueries({ queryKey: ['masters-version', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['tariffs-data', depotId] });
+      break;
+    case 'invoice.changed':
+    case 'invoice.finalised':
+    case 'invoice.credited':
+    case 'invoice.irn_changed':
+      void queryClient.invalidateQueries({ queryKey: ['invoices-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['collections-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['damage-recovery', depotId] });
+      break;
+    case 'payment.recorded':
+      void queryClient.invalidateQueries({ queryKey: ['collections-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['invoices-data', depotId] });
+      break;
+    case 'charge.changed':
+    case 'charge.accrued':
+      void queryClient.invalidateQueries({ queryKey: ['damage-recovery', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['invoices-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['visit-charges'] });
       break;
     default:
       break;
