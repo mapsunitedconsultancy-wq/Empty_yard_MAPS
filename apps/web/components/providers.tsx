@@ -25,6 +25,8 @@ import type {
 } from '@/lib/sync/types';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 
+const ACTIVE_DEPOT_STORAGE_KEY = 'eyp-active-depot-id-v1';
+
 const DEFAULT_SYNC_STATUS: SyncStatusSnapshot = {
   queuedCount: 0,
   retryCount: 0,
@@ -111,9 +113,17 @@ function SessionSyncInner({
   );
   const subRef = useRef<DepotSubscriptionHandle | null>(null);
 
-  // Hydration-safe instant session warm-start from sessionStorage (verified in background).
+  // Hydration-safe instant session & depot warm-start so page queries start in parallel with auth.
   useEffect(() => {
     if (!configured) return;
+    try {
+      const savedDepot = window.localStorage.getItem(ACTIVE_DEPOT_STORAGE_KEY);
+      if (savedDepot) {
+        setSelectedDepotId((prev) => prev ?? savedDepot);
+      }
+    } catch {
+      // Ignore storage errors.
+    }
     if (queryClient.getQueryData(['session-memberships']) !== undefined) return;
     const cached = readSessionCache();
     if (cached) {
@@ -133,7 +143,17 @@ function SessionSyncInner({
     return matched ?? memberships[0] ?? null;
   }, [memberships, selectedDepotId]);
 
-  const activeDepotId = activeMembership?.depot_id ?? null;
+  const activeDepotId =
+    activeMembership?.depot_id ?? (sessionQuery.isLoading ? selectedDepotId : null);
+
+  useEffect(() => {
+    if (!activeMembership?.depot_id) return;
+    try {
+      window.localStorage.setItem(ACTIVE_DEPOT_STORAGE_KEY, activeMembership.depot_id);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [activeMembership?.depot_id]);
 
   // Keep session cache in sync with Supabase auth transitions so layouts never
   // redirect on a stale `{ user: null }` cache right after sign-in.
@@ -145,6 +165,12 @@ function SessionSyncInner({
     } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') {
         clearSessionCache();
+        setSelectedDepotId(null);
+        try {
+          window.localStorage.removeItem(ACTIVE_DEPOT_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
       }
       if (
         event === 'SIGNED_IN' ||
@@ -275,13 +301,26 @@ function SessionSyncInner({
       memberships,
       activeMembership,
       activeDepotId,
-      setActiveDepotId: setSelectedDepotId,
+      setActiveDepotId: (depotId: string) => {
+        setSelectedDepotId(depotId);
+        try {
+          window.localStorage.setItem(ACTIVE_DEPOT_STORAGE_KEY, depotId);
+        } catch {
+          // Ignore storage errors.
+        }
+      },
       deviceId: null,
       signOut: async () => {
         if (!configured) return;
         const supabase = getSupabaseBrowserClient();
         await supabase.auth.signOut();
         clearSessionCache();
+        setSelectedDepotId(null);
+        try {
+          window.localStorage.removeItem(ACTIVE_DEPOT_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
         queryClient.clear();
       },
     }),

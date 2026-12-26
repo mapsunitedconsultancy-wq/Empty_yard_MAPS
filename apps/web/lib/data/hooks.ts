@@ -276,6 +276,76 @@ export function useDashboardData(depotId: string | null) {
     staleTime: 45_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
+
+      // Fast path: 1-round-trip Postgres snapshot RPC (falls back gracefully if not yet deployed).
+      const rpcRes = await supabase.rpc('get_dashboard_snapshot', { p_depot_id: depotId! });
+      if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
+        const snap = rpcRes.data as Record<string, unknown>;
+        const stock = (Array.isArray(snap.stock) ? (snap.stock as DailyStockRow[]) : []).filter((r) =>
+          Boolean(r.slot_code)
+        );
+        const stockVisitIds = new Set(stock.map((r) => r.visit_id));
+        const gateQueue = Array.isArray(snap.gateQueue) ? (snap.gateQueue as GateQueueRow[]) : [];
+        const gateToday = Array.isArray(snap.gateToday)
+          ? (snap.gateToday as Array<{ direction: string; tx_date_ist: string; occurred_at: string }>)
+          : [];
+        const pendingPhotos = (
+          Array.isArray(snap.pendingPhotos) ? (snap.pendingPhotos as PendingPhotoRow[]) : []
+        ).filter((p) => Boolean(p.slot_code) && stockVisitIds.has(p.visit_id));
+
+        queryClient.setQueryData(['daily-stock', depotId], stock);
+        queryClient.setQueryData(['gate-queue', depotId], gateQueue);
+        queryClient.setQueryData(['pending-photos', depotId], pendingPhotos);
+
+        return {
+          stock,
+          gateToday,
+          gateQueue,
+          pendingPhotos,
+          slotCapacity: Number(snap.slotCapacity ?? 0),
+          releaseOrders: (Array.isArray(snap.releaseOrders) ? snap.releaseOrders : []) as Array<{
+            id: string;
+            number: string;
+            booking_no: string;
+            valid_till: string;
+            status: string;
+            lines: Array<{ qty: number; issued: number; size_type: string }>;
+          }>,
+          estimatesAwaiting: (Array.isArray(snap.estimatesAwaiting) ? snap.estimatesAwaiting : []) as Array<{
+            id: string;
+            number: string;
+            status: string;
+            total_paise: number;
+            sent_at: string | null;
+            visit_id: string;
+          }>,
+          failedPti: (Array.isArray(snap.failedPti) ? snap.failedPti : []) as Array<{
+            id: string;
+            visit_id: string;
+            result: string;
+            alarms: string;
+            checked_at: string;
+          }>,
+          todayLoloCount: Number(snap.todayLoloCount ?? 0),
+          todayLoloPaise: BigInt(String(snap.todayLoloPaise ?? 0)),
+          monthRevenuePaise: BigInt(String(snap.monthRevenuePaise ?? 0)),
+          events: (Array.isArray(snap.events) ? snap.events : []) as Array<{
+            seq: number;
+            type: string;
+            visit_id: string | null;
+            container_no: string | null;
+            data: Record<string, unknown>;
+            occurred_at: string;
+          }>,
+          equipment: (Array.isArray(snap.equipment) ? snap.equipment : []) as Array<{
+            id: string;
+            code: string;
+            kind: string;
+            active: boolean;
+          }>,
+        };
+      }
+
       const todayKey = istDateKey(new Date());
       const monthPrefix = todayKey.slice(0, 7);
 

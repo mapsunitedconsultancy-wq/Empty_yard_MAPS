@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   AlertCircle,
@@ -12,17 +13,39 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
-import { YardLayoutSvg, DEFAULT_MAP_LAYERS } from '@/components/map/yard-layout-svg';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useDashboardData, useYardMapData } from '@/lib/data';
 import { formatIstTime } from '@/lib/domain/dates';
 import { formatInrFromPaise, formatIndianDigits } from '@/lib/domain/money';
 
+const YardLayoutSvg = dynamic(
+  () => import('@/components/map/yard-layout-svg').then((m) => m.YardLayoutSvg),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full w-full items-center justify-center text-xs text-slate-400">
+        Loading yard footprint…
+      </div>
+    ),
+  }
+);
+
+const MINI_MAP_LAYERS = {
+  blockBadges: true,
+  roadNames: true,
+  oneWayArrows: true,
+  truckRoute: false,
+  dimensions: false,
+  cameras: false,
+  lightsFire: false,
+  slotIds: false,
+};
+
 export default function DashboardPage() {
   const { activeDepotId, activeMembership } = useDepotSession();
   const dashQuery = useDashboardData(activeDepotId);
-  const mapQuery = useYardMapData(activeDepotId);
+  const mapQuery = useYardMapData(dashQuery.data ? activeDepotId : null);
 
   const metrics = useMemo(() => {
     const stock = dashQuery.data?.stock ?? [];
@@ -302,7 +325,7 @@ export default function DashboardPage() {
                   areas={mapQuery.data.areas}
                   slots={mapQuery.data.slots}
                   colorBy="Status"
-                  layers={DEFAULT_MAP_LAYERS}
+                  layers={MINI_MAP_LAYERS}
                   flipped={false}
                   effScale={4}
                   zoomPct={100}
