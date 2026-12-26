@@ -289,6 +289,39 @@ export async function syncSend(
   return id;
 }
 
+/**
+ * Write a command to the Dexie outbox FIRST, trigger drain(), and wait briefly
+ * for the server outcome so interactive wizards (e.g. Issue Release Letter) can
+ * immediately surface exact refusal codes or the assigned RL number when online.
+ */
+export async function sendAndWaitForCommand(
+  type: string,
+  payload: Record<string, unknown>,
+  opts: SendOptions,
+  timeoutMs = 8_000
+): Promise<{ id: string; queued: boolean; result?: CommandResult; state: OutboxRow['state'] }> {
+  const id = await syncSend(type, payload, opts);
+  const db = getSyncDb();
+  const started = Date.now();
+
+  while (Date.now() - started < timeoutMs) {
+    const row = await db.outbox.get(id);
+    if (!row) break;
+    if (row.state === 'applied' || row.state === 'needs_attention' || row.state === 'rejected') {
+      return { id, queued: false, result: row.result, state: row.state };
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  const finalRow = await db.outbox.get(id);
+  return {
+    id,
+    queued: finalRow?.state !== 'applied' && finalRow?.state !== 'needs_attention' && finalRow?.state !== 'rejected',
+    result: finalRow?.result,
+    state: finalRow?.state ?? 'queued',
+  };
+}
+
 /** Retry a rejected / needs_attention row manually after operator review. */
 export async function retryOutboxCommand(id: string): Promise<void> {
   const db = getSyncDb();

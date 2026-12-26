@@ -550,10 +550,11 @@ export function useContainerDetail(depotId: string | null, rawContainerNo: strin
           estimates: [],
           ptiChecks: [],
           charges: [],
+          activeReleaseLetter: null,
         };
       }
 
-      const [plRes, gateRes, svRes, phRes, washRes, estRes, ptiRes, chRes] = await Promise.all([
+      const [plRes, gateRes, svRes, phRes, washRes, estRes, ptiRes, chRes, rlRes] = await Promise.all([
         supabase
           .from('placements')
           .select('id, tier, placed_at, removed_at, verified, slot:slots(code)')
@@ -594,6 +595,10 @@ export function useContainerDetail(depotId: string | null, rawContainerNo: strin
           .from('v_visit_charges')
           .select('*')
           .eq('visit_id', currentVisit.id),
+        supabase
+          .from('release_letter_lines')
+          .select('letter_id, letter:release_letters(id, number, status, release_to_name)')
+          .eq('visit_id', currentVisit.id),
       ]);
 
       // Merge any current photos linked by survey owner_id (even before visit_id backfill).
@@ -631,6 +636,20 @@ export function useContainerDetail(depotId: string | null, rawContainerNo: strin
 
       const placements = plRes.data ?? [];
       const activePlacement = placements.find((p) => p.removed_at === null) ?? null;
+      const activeReleaseLetter =
+        !rlRes.error && Array.isArray(rlRes.data)
+          ? rlRes.data
+              .map((row) => {
+                const l = (Array.isArray(row.letter) ? row.letter[0] : row.letter) as {
+                  id?: string;
+                  number?: string | null;
+                  status?: string;
+                  release_to_name?: string;
+                } | null;
+                return l;
+              })
+              .find((l) => l && (l.status === 'issued' || l.status === 'partly_out')) ?? null
+          : null;
 
       return {
         container,
@@ -646,6 +665,7 @@ export function useContainerDetail(depotId: string | null, rawContainerNo: strin
         estimates: estRes.data ?? [],
         ptiChecks: ptiRes.data ?? [],
         charges: chRes.data ?? [],
+        activeReleaseLetter,
       };
     },
   });
@@ -3272,6 +3292,283 @@ export function useLinePortalData(depotId: string | null) {
           created_at: string;
         }>,
       };
+    },
+  });
+}
+
+// ============================================================================
+// Release Letters Hooks (RL-YYMM-NNNN)
+// ============================================================================
+
+export interface ReleaseLetterLineRow {
+  id: string;
+  container_id: string;
+  visit_id: string;
+  sort_no: number;
+  type_code_printed: string;
+  depot_name_printed: string;
+  slot_code_printed: string | null;
+  container: {
+    number?: string;
+    iso_code?: string | null;
+    owner_party_id?: string | null;
+    owner?: { name?: string; short_name?: string | null } | null;
+  } | null;
+  visit: {
+    id?: string;
+    status?: string;
+    out_at?: string | null;
+    grade?: string | null;
+  } | null;
+}
+
+export interface ReleaseLetterRow {
+  id: string;
+  number: string | null;
+  status: 'draft' | 'issued' | 'partly_out' | 'completed' | 'cancelled';
+  letterhead_kind: 'company' | 'line';
+  line_id: string | null;
+  to_name: string;
+  to_address: string;
+  release_to_party_id: string | null;
+  release_to_name: string;
+  charges_by_party_id: string | null;
+  charges_by_name: string;
+  letter_date: string;
+  valid_till: string | null;
+  subject: string;
+  body: string;
+  closing: string;
+  signatory_name: string;
+  signatory_designation: string;
+  show_location: boolean;
+  create_ro: boolean;
+  release_order_id: string | null;
+  pdf_path: string | null;
+  cancel_reason: string | null;
+  issued_at: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+  line: {
+    id?: string;
+    name?: string;
+    short_name?: string | null;
+    address?: string;
+    gstin?: string | null;
+    contacts?: Array<{ phone?: string; email?: string }> | null;
+  } | null;
+  release_to: { id?: string; name?: string; short_name?: string | null } | null;
+  charges_by: { id?: string; name?: string; short_name?: string | null } | null;
+  release_order: { id?: string; number?: string; status?: string } | null;
+  lines: ReleaseLetterLineRow[];
+}
+
+export function useReleaseLetters(depotId: string | null) {
+  return useQuery({
+    queryKey: ['release-letters', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [lettersRes, depotRes, partiesRes] = await Promise.all([
+        supabase
+          .from('release_letters')
+          .select(
+            'id, number, status, letterhead_kind, line_id, to_name, to_address, release_to_party_id, release_to_name, charges_by_party_id, charges_by_name, letter_date, valid_till, subject, body, closing, signatory_name, signatory_designation, show_location, create_ro, release_order_id, pdf_path, cancel_reason, issued_at, cancelled_at, created_at, line:parties!release_letters_line_id_fkey(id, name, short_name, address, gstin, contacts), release_to:parties!release_letters_release_to_party_id_fkey(id, name, short_name), charges_by:parties!release_letters_charges_by_party_id_fkey(id, name, short_name), release_order:release_orders(id, number, status), lines:release_letter_lines(id, container_id, visit_id, sort_no, type_code_printed, depot_name_printed, slot_code_printed, container:containers(number, iso_code, owner_party_id, owner:parties!containers_owner_party_id_fkey(name, short_name)), visit:container_visits(id, status, out_at, grade))'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(150),
+        supabase
+          .from('depots')
+          .select('id, code, name, address, gstin, state_code, settings, company:companies(legal_name, gstin, pan, state_code)')
+          .eq('id', depotId!)
+          .maybeSingle(),
+        supabase
+          .from('parties')
+          .select('id, kind, name, short_name, address, gstin, contacts, active')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('name'),
+      ]);
+
+      if (lettersRes.error) throw lettersRes.error;
+      if (depotRes.error) throw depotRes.error;
+      if (partiesRes.error) throw partiesRes.error;
+
+      const letters = ((lettersRes.data ?? []) as unknown as ReleaseLetterRow[]).map((rl) => ({
+        ...rl,
+        lines: (rl.lines ?? []).slice().sort((a, b) => a.sort_no - b.sort_no),
+      }));
+
+      const depotData = depotRes.data as {
+        id: string;
+        code: string;
+        name: string;
+        address: string;
+        gstin: string | null;
+        state_code: string;
+        settings: Record<string, unknown>;
+        company:
+          | { legal_name?: string; gstin?: string | null; pan?: string | null; state_code?: string }
+          | Array<{ legal_name?: string; gstin?: string | null; pan?: string | null; state_code?: string }>
+          | null;
+      } | null;
+
+      const comp = Array.isArray(depotData?.company) ? depotData.company[0] : depotData?.company;
+
+      return {
+        letters,
+        depot: depotData
+          ? {
+              id: depotData.id,
+              code: depotData.code,
+              name: depotData.name,
+              address: depotData.address ?? '',
+              gstin: depotData.gstin ?? comp?.gstin ?? null,
+              pan: comp?.pan ?? null,
+              stateCode: depotData.state_code ?? comp?.state_code ?? '24',
+              companyName: comp?.legal_name ?? depotData.name,
+              phone:
+                typeof depotData.settings?.phone === 'string' ? depotData.settings.phone : null,
+              email:
+                typeof depotData.settings?.email === 'string' ? depotData.settings.email : null,
+              rawSettings: depotData.settings ?? {},
+            }
+          : null,
+        parties: (partiesRes.data ?? []) as Array<{
+          id: string;
+          kind: string;
+          name: string;
+          short_name: string | null;
+          address: string;
+          gstin: string | null;
+          contacts: Array<{ phone?: string; email?: string }> | null;
+          active: boolean;
+        }>,
+      };
+    },
+  });
+}
+
+export function useEmptyInCandidates(depotId: string | null) {
+  return useQuery({
+    queryKey: ['empty-in-candidates', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const [visitsRes, allocsRes, activeRlLinesRes, flagsRes] = await Promise.all([
+        supabase
+          .from('container_visits')
+          .select(
+            'id, container_id, status, grade, out_at, hold_reason, release_order_id, container:containers(id, number, iso_code, owner_party_id, owner:parties!containers_owner_party_id_fkey(id, name, short_name)), placements(tier, removed_at, slot:slots(code, size_ft, block:blocks(code)))'
+          )
+          .eq('depot_id', depotId!)
+          .order('in_at', { ascending: false })
+          .limit(600),
+        supabase
+          .from('allocations')
+          .select('visit_id, ro_line:release_order_lines(release_order_id, release_order:release_orders(id, number, status))')
+          .eq('depot_id', depotId!)
+          .is('released_at', null),
+        supabase
+          .from('release_letter_lines')
+          .select('visit_id, letter:release_letters(id, number, status)')
+          .eq('depot_id', depotId!),
+        supabase
+          .from('container_flags')
+          .select('container_id, kind')
+          .eq('depot_id', depotId!)
+          .is('cleared_at', null)
+          .in('kind', ['blacklisted', 'lessor_hold']),
+      ]);
+
+      if (visitsRes.error) throw visitsRes.error;
+
+      const allocByVisit = new Map<string, { roId: string; roNo: string }>();
+      if (!allocsRes.error) {
+        for (const a of allocsRes.data ?? []) {
+          const rol = (Array.isArray(a.ro_line) ? a.ro_line[0] : a.ro_line) as {
+            release_order_id?: string;
+            release_order?: { id?: string; number?: string; status?: string } | Array<{ id?: string; number?: string; status?: string }> | null;
+          } | null;
+          const ro = Array.isArray(rol?.release_order) ? rol.release_order[0] : rol?.release_order;
+          if (ro?.id && ro.status !== 'cancelled' && ro.status !== 'completed') {
+            allocByVisit.set(String(a.visit_id), { roId: String(ro.id), roNo: String(ro.number ?? '') });
+          }
+        }
+      }
+
+      const activeLetterByVisit = new Map<string, { letterId: string; letterNo: string }>();
+      if (!activeRlLinesRes.error) {
+        for (const rl of activeRlLinesRes.data ?? []) {
+          const l = (Array.isArray(rl.letter) ? rl.letter[0] : rl.letter) as {
+            id?: string;
+            number?: string | null;
+            status?: string;
+          } | null;
+          if (l?.id && (l.status === 'issued' || l.status === 'partly_out')) {
+            activeLetterByVisit.set(String(rl.visit_id), {
+              letterId: String(l.id),
+              letterNo: String(l.number ?? ''),
+            });
+          }
+        }
+      }
+
+      const holdFlagContainers = new Set<string>();
+      if (!flagsRes.error) {
+        for (const f of flagsRes.data ?? []) {
+          holdFlagContainers.add(String(f.container_id));
+        }
+      }
+
+      return (visitsRes.data ?? []).map((v) => {
+        const cont = (Array.isArray(v.container) ? v.container[0] : v.container) as {
+          id?: string;
+          number?: string;
+          iso_code?: string | null;
+          owner_party_id?: string | null;
+          owner?: { id?: string; name?: string; short_name?: string | null } | Array<{ id?: string; name?: string; short_name?: string | null }> | null;
+        } | null;
+        const owner = Array.isArray(cont?.owner) ? cont.owner[0] : cont?.owner;
+        const pls = (v.placements ?? []) as Array<{
+          tier?: number | null;
+          removed_at?: string | null;
+          slot?: { code?: string; size_ft?: number | null; block?: { code?: string } | Array<{ code?: string }> | null } | Array<{ code?: string; size_ft?: number | null; block?: { code?: string } | Array<{ code?: string }> | null }> | null;
+        }>;
+        const activePl = pls.find((p) => !p.removed_at) ?? null;
+        const slotObj = Array.isArray(activePl?.slot) ? activePl.slot[0] : activePl?.slot;
+        const blockObj = Array.isArray(slotObj?.block) ? slotObj.block[0] : slotObj?.block;
+
+        const visitId = String(v.id);
+        const containerId = String(v.container_id);
+        const alloc = allocByVisit.get(visitId) ?? null;
+        const activeLetter = activeLetterByVisit.get(visitId) ?? null;
+
+        return {
+          visitId,
+          containerId,
+          containerNo: String(cont?.number ?? ''),
+          isoCode: cont?.iso_code ?? null,
+          sizeFt: slotObj?.size_ft ?? null,
+          lineId: cont?.owner_party_id ?? owner?.id ?? null,
+          lineName: owner?.short_name ?? owner?.name ?? null,
+          grade: (v.grade as string | null) ?? null,
+          status: String(v.status ?? ''),
+          holdReason: (v.hold_reason as string | null) ?? null,
+          outAt: (v.out_at as string | null) ?? null,
+          slotCode: slotObj?.code ?? null,
+          tier: activePl?.tier ?? null,
+          blockCode: blockObj?.code ?? null,
+          hasActiveHoldFlag: holdFlagContainers.has(containerId),
+          activeLetterId: activeLetter?.letterId ?? null,
+          activeLetterNo: activeLetter?.letterNo ?? null,
+          allocatedRoId: alloc?.roId ?? null,
+          allocatedRoNo: alloc?.roNo ?? null,
+        };
+      });
     },
   });
 }

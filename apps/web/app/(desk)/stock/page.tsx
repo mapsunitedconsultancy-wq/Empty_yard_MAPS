@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Download, Grid3X3, Map as MapIcon, Search, Table as TableIcon } from 'lucide-react';
+import { Download, FileText, Grid3X3, Map as MapIcon, Search, Table as TableIcon } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import {
   EmptyTableState,
@@ -51,6 +51,7 @@ function StockContent() {
   const [blockFilter, setBlockFilter] = useState('');
   const [dwellFilter, setDwellFilter] = useState('');
   const [photoFilter, setPhotoFilter] = useState(searchParams.get('photo') ?? '');
+  const [selectedNos, setSelectedNos] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
 
   useEffect(() => {
@@ -259,6 +260,29 @@ function StockContent() {
       </div>
 
       {/* Content */}
+      {selectedNos.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E88B2A]/60 bg-amber-50/90 px-4 py-2.5 text-xs dark:border-amber-700 dark:bg-amber-950/40">
+          <span className="font-semibold text-[#0A1628] dark:text-amber-100">
+            {selectedNos.size} container(s) selected
+          </span>
+          <div className="flex items-center gap-2">
+            <Link
+              href={`/release-orders?tab=letters&new=1&containers=${encodeURIComponent(Array.from(selectedNos).join(','))}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-3 text-xs font-semibold text-[#0A1628] hover:opacity-95"
+            >
+              <FileText className="h-3.5 w-3.5" /> Make release letter
+            </Link>
+            <button
+              type="button"
+              onClick={() => setSelectedNos(new Set())}
+              className="rounded-lg border border-[#E2DBD0] bg-white px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
       {view === 'board' ? (
         <div className="overflow-x-auto rounded-xl border border-[#E2DBD0] bg-white dark:border-slate-800 dark:bg-slate-900">
           {stockBoard.length === 0 ? (
@@ -322,6 +346,24 @@ function StockContent() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#E2DBD0] bg-slate-50 dark:border-slate-800 dark:bg-slate-800/70">
                     <tr>
+                      <th className="w-9 px-3 py-2">
+                        <input
+                          type="checkbox"
+                          aria-label="Select page containers"
+                          checked={
+                            pageRows.length > 0 &&
+                            pageRows.every((r) => selectedNos.has(r.container_no))
+                          }
+                          onChange={(e) => {
+                            const next = new Set(selectedNos);
+                            for (const r of pageRows) {
+                              if (e.target.checked) next.add(r.container_no);
+                              else next.delete(r.container_no);
+                            }
+                            setSelectedNos(next);
+                          }}
+                        />
+                      </th>
                       <th className="px-3 py-2 font-semibold">Container</th>
                       <th className="px-3 py-2 font-semibold">ISO</th>
                       <th className="px-3 py-2 font-semibold">Line</th>
@@ -337,6 +379,19 @@ function StockContent() {
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {pageRows.map((r) => (
                       <tr key={r.visit_id} className="hover:bg-amber-50/40 dark:hover:bg-slate-800/40">
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${r.container_no}`}
+                            checked={selectedNos.has(r.container_no)}
+                            onChange={(e) => {
+                              const next = new Set(selectedNos);
+                              if (e.target.checked) next.add(r.container_no);
+                              else next.delete(r.container_no);
+                              setSelectedNos(next);
+                            }}
+                          />
+                        </td>
                         <td className="px-3 py-2">
                           <Link
                             href={`/containers/${encodeURIComponent(r.container_no)}`}

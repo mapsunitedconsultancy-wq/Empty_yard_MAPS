@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { Suspense, useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { Plus, XCircle } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { FileText, Plus, XCircle } from 'lucide-react';
+import { ReleaseLettersTab } from '@/components/orders/release-letters-tab';
 import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
@@ -10,11 +12,26 @@ import { useDailyStock, useGateMasters, useReleaseOrders } from '@/lib/data';
 import { formatContainerNo } from '@/lib/domain/iso6346';
 import { syncSend } from '@/lib/sync';
 
-export default function ReleaseOrdersPage() {
+function ReleaseOrdersInner() {
+  const searchParams = useSearchParams();
   const { activeDepotId } = useDepotSession();
   const roQuery = useReleaseOrders(activeDepotId);
   const mastersQuery = useGateMasters(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
+
+  const initialTab = searchParams.get('tab') === 'letters' ? 'letters' : 'orders';
+  const [activeTab, setActiveTab] = useState<'orders' | 'letters'>(initialTab);
+  const initialNew = searchParams.get('new') === '1';
+  const initialLetterId = searchParams.get('letter');
+  const rawContainers = searchParams.get('containers') ?? '';
+  const initialContainers = useMemo(
+    () =>
+      rawContainers
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
+    [rawContainers]
+  );
 
   const [number, setNumber] = useState('');
   const [bookingNo, setBookingNo] = useState('');
@@ -88,13 +105,45 @@ export default function ReleaseOrdersPage() {
         <div>
           <h1 className="font-display text-2xl font-bold">Release Orders</h1>
           <p className="text-xs text-slate-500">
-            Track booking validity, issued balances, and allocate available containers to RO lines
+            Track booking validity, issued balances, allocate containers, and print A4 Release Letters
           </p>
         </div>
-        <Link href="/gate-out" className="rounded-lg bg-[#E88B2A] px-3.5 py-2 text-xs font-semibold text-[#0A1628]">
-          Open Gate Out
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-300/60 bg-slate-200/80 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('orders')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                activeTab === 'orders' ? 'bg-white shadow-xs dark:bg-slate-900' : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Release Orders
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('letters')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                activeTab === 'letters' ? 'bg-white shadow-xs dark:bg-slate-900' : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5 text-[#E88B2A]" /> Release Letters
+            </button>
+          </div>
+          <Link href="/gate-out" className="rounded-lg bg-[#E88B2A] px-3.5 py-2 text-xs font-semibold text-[#0A1628]">
+            Open Gate Out
+          </Link>
+        </div>
       </div>
+
+      {activeTab === 'letters' ? (
+        <ReleaseLettersTab
+          depotId={activeDepotId}
+          initialNew={initialNew}
+          initialContainers={initialContainers}
+          initialLetterId={initialLetterId}
+        />
+      ) : (
+        <>
 
       {note && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
@@ -235,6 +284,16 @@ export default function ReleaseOrdersPage() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
+  );
+}
+
+export default function ReleaseOrdersPage() {
+  return (
+    <Suspense fallback={<PageSkeleton title="Release Orders" />}>
+      <ReleaseOrdersInner />
+    </Suspense>
   );
 }

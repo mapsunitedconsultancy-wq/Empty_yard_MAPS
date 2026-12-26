@@ -10,9 +10,15 @@ import type {
   EstimatePdfData,
   GateDocPdfData,
   PtiCertPdfData,
+  ReleaseLetterPdfData,
   ReleaseOrderPdfData,
   TaxInvoicePdfData,
 } from './types';
+import {
+  cleanOptionalText,
+  mapContainerTypeToShortCode,
+  normalizeReleaseLetterSettings,
+} from '@/lib/domain/release-letter';
 
 async function loadDepotHeader(depotId: string, userEmail: string): Promise<DepotPrintHeader> {
   const supabase = await getSupabaseServerClient();
@@ -675,5 +681,115 @@ export async function loadReleaseOrderPdfData(
       issued: l.issued,
     })),
     allocatedBoxes: [],
+  };
+}
+
+export async function loadReleaseLetterPdfData(
+  identifier: string,
+  userEmail: string
+): Promise<{ data: ReleaseLetterPdfData; depotId: string; pdfPath: string | null } | null> {
+  const supabase = await getSupabaseServerClient();
+  const baseQuery = supabase
+    .from('release_letters')
+    .select(
+      'id, depot_id, number, status, letterhead_kind, line_id, to_name, to_address, release_to_name, charges_by_name, letter_date, valid_till, subject, body, closing, signatory_name, signatory_designation, show_location, pdf_path, line:parties!release_letters_line_id_fkey(name, short_name, address, gstin, contacts), release_to:parties!release_letters_release_to_party_id_fkey(name), charges_by:parties!release_letters_charges_by_party_id_fkey(name), lines:release_letter_lines(id, sort_no, type_code_printed, depot_name_printed, slot_code_printed, container:containers(number, iso_code))'
+    );
+
+  const { data: rl, error } = await (UUID_RE.test(identifier)
+    ? baseQuery.eq('id', identifier)
+    : baseQuery.eq('number', identifier)
+  ).maybeSingle();
+
+  if (error || !rl) return null;
+
+  const depotId = String(rl.depot_id);
+  const [header, depotRes] = await Promise.all([
+    loadDepotHeader(depotId, userEmail),
+    supabase.from('depots').select('settings').eq('id', depotId).maybeSingle(),
+  ]);
+
+  const rawSettings = ((depotRes.data?.settings ?? {}) as Record<string, unknown>).release_letter;
+  const rlSettings = normalizeReleaseLetterSettings(rawSettings);
+
+  const lineRel = (Array.isArray(rl.line) ? rl.line[0] : rl.line) as {
+    name?: string;
+    short_name?: string | null;
+    address?: string | null;
+    gstin?: string | null;
+    contacts?: Array<{ phone?: string; email?: string }> | null;
+  } | null;
+
+  const firstContact = Array.isArray(lineRel?.contacts) ? lineRel.contacts[0] : null;
+  const releaseToRel = (Array.isArray(rl.release_to) ? rl.release_to[0] : rl.release_to) as { name?: string } | null;
+  const chargesByRel = (Array.isArray(rl.charges_by) ? rl.charges_by[0] : rl.charges_by) as { name?: string } | null;
+
+  const rawLines = (rl.lines ?? []) as Array<{
+    sort_no: number;
+    type_code_printed: string;
+    depot_name_printed: string;
+    slot_code_printed: string | null;
+    container: { number?: string; iso_code?: string | null } | Array<{ number?: string; iso_code?: string | null }> | null;
+  }>;
+
+  const lines = rawLines
+    .slice()
+    .sort((a, b) => a.sort_no - b.sort_no)
+    .map((l, idx) => {
+      const cObj = (Array.isArray(l.container) ? l.container[0] : l.container) as {
+        number?: string;
+        iso_code?: string | null;
+      } | null;
+      return {
+        sortNo: idx + 1,
+        containerNo: cleanOptionalText(cObj?.number),
+        typeCode:
+          cleanOptionalText(l.type_code_printed) ||
+          mapContainerTypeToShortCode(cObj?.iso_code, rlSettings.typeCodeMap),
+        status: 'MTY' as const,
+        slotCode: cleanOptionalText(l.slot_code_printed) || null,
+        depotName: cleanOptionalText(l.depot_name_printed) || header.depotName.toUpperCase(),
+      };
+    });
+
+  const data: ReleaseLetterPdfData = {
+    header,
+    id: String(rl.id),
+    number: cleanOptionalText(rl.number) || null,
+    status: (rl.status as ReleaseLetterPdfData['status']) ?? 'draft',
+    letterheadKind: rl.letterhead_kind === 'line' ? 'line' : 'company',
+    lineHeader:
+      rl.letterhead_kind === 'line' && lineRel?.name
+        ? {
+            name: cleanOptionalText(lineRel.name),
+            shortName: cleanOptionalText(lineRel.short_name) || null,
+            address: cleanOptionalText(lineRel.address),
+            phone: cleanOptionalText(firstContact?.phone) || null,
+            email: cleanOptionalText(firstContact?.email) || null,
+            gstin: cleanOptionalText(lineRel.gstin) || null,
+          }
+        : null,
+    printRefLine: rlSettings.printRefLine,
+    toName: cleanOptionalText(rl.to_name),
+    toAddress: cleanOptionalText(rl.to_address),
+    releaseToName: cleanOptionalText(rl.release_to_name) || cleanOptionalText(releaseToRel?.name),
+    chargesByName: cleanOptionalText(rl.charges_by_name) || cleanOptionalText(chargesByRel?.name),
+    letterDate: cleanOptionalText(rl.letter_date),
+    validTill: cleanOptionalText(rl.valid_till) || null,
+    subject: cleanOptionalText(rl.subject),
+    body: cleanOptionalText(rl.body),
+    closing: cleanOptionalText(rl.closing),
+    signatoryName: cleanOptionalText(rl.signatory_name) || rlSettings.signatoryName,
+    signatoryDesignation:
+      cleanOptionalText(rl.signatory_designation) || rlSettings.signatoryDesignation,
+    stampDataUrl: rl.letterhead_kind === 'company' ? rlSettings.stampDataUrl : null,
+    signatureDataUrl: rl.letterhead_kind === 'company' ? rlSettings.signatureDataUrl : null,
+    showLocation: Boolean(rl.show_location),
+    lines,
+  };
+
+  return {
+    data,
+    depotId,
+    pdfPath: cleanOptionalText(rl.pdf_path) || null,
   };
 }

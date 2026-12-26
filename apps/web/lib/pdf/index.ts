@@ -9,3 +9,4 @@ export * from './cleaning-cert';
 export * from './pti';
 export * from './invoice';
 export * from './release-order';
+export * from './release-letter';

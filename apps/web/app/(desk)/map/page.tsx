@@ -1689,6 +1689,14 @@ function YardMapContent() {
                               >
                                 <ExternalLink className="h-3 w-3" /> Open record
                               </Link>
+                              {box.status !== 'On hold' && (
+                                <Link
+                                  href={`/release-orders?tab=letters&new=1&containers=${encodeURIComponent(box.container_no)}`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E88B2A]/60 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-[#0A1628] hover:bg-amber-100"
+                                >
+                                  Add to release letter
+                                </Link>
+                              )}
                               {onTop === 0 && (
                                 <button
                                   type="button"
