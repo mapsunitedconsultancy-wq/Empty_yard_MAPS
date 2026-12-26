@@ -959,6 +959,7 @@ export function usePendingSurveyorVisits(depotId: string | null) {
     queryKey: ['pending-surveyor-visits', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
     staleTime: 10_000,
+    refetchInterval: 5_000,
     queryFn: async (): Promise<PendingSurveyorVisitRow[]> => {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase

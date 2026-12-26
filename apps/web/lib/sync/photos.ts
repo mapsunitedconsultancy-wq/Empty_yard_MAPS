@@ -105,9 +105,44 @@ async function canvasToJpegUnderLimit(
   });
 }
 
-async function loadImageBitmap(blob: Blob): Promise<ImageBitmap> {
-  // createImageBitmap honors EXIF orientation when `imageOrientation: 'from-image'` is supported.
-  return createImageBitmap(blob, { imageOrientation: 'from-image' });
+async function loadImageSource(blob: Blob): Promise<{
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  close: () => void;
+}> {
+  // iOS Safari safe decode chain: createImageBitmap(from-image) -> createImageBitmap -> HTMLImageElement.
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bm = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      return { source: bm, width: bm.width, height: bm.height, close: () => bm.close() };
+    } catch {
+      try {
+        const bm = await createImageBitmap(blob);
+        return { source: bm, width: bm.width, height: bm.height, close: () => bm.close() };
+      } catch {
+        // Fall through to HTMLImageElement for older/strict iOS WebKit builds.
+      }
+    }
+  }
+
+  const objUrl = URL.createObjectURL(blob);
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        close: () => URL.revokeObjectURL(objUrl),
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('Failed to decode captured photo on device.'));
+    };
+    img.src = objUrl;
+  });
 }
 
 /**
@@ -130,18 +165,22 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
 
   const photoId = crypto.randomUUID();
   const takenAt = new Date();
-  const bitmap = await loadImageBitmap(input.file);
+  const decoded = await loadImageSource(input.file);
 
-  const fullScale = Math.min(1, PHOTO_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-  const fullW = Math.max(1, Math.round(bitmap.width * fullScale));
-  const fullH = Math.max(1, Math.round(bitmap.height * fullScale));
+  const fullScale = Math.min(1, PHOTO_MAX_SIDE / Math.max(decoded.width, decoded.height));
+  const fullW = Math.max(1, Math.round(decoded.width * fullScale));
+  const fullH = Math.max(1, Math.round(decoded.height * fullScale));
 
   const fullCanvas = document.createElement('canvas');
   fullCanvas.width = fullW;
   fullCanvas.height = fullH;
   const fCtx = fullCanvas.getContext('2d');
-  if (!fCtx) throw new Error('Canvas 2D context unavailable');
-  fCtx.drawImage(bitmap, 0, 0, fullW, fullH);
+  if (!fCtx) {
+    decoded.close();
+    throw new Error('Canvas 2D context unavailable');
+  }
+  fCtx.drawImage(decoded.source, 0, 0, fullW, fullH);
+  decoded.close();
 
   // Stamp watermark bar (NO GPS per AGENTS.md rule 1)
   const barH = Math.max(36, Math.round(fullH * 0.055));
@@ -171,7 +210,11 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
   if (!tCtx) throw new Error('Thumbnail canvas unavailable');
   tCtx.drawImage(fullCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
   const thumbBlob = await canvasToJpegUnderLimit(thumbCanvas, THUMB_MAX_BYTES, 0.72);
-  bitmap.close();
+  // Explicitly release canvas GPU backing stores to stay within iOS Safari memory limits.
+  fullCanvas.width = 0;
+  fullCanvas.height = 0;
+  thumbCanvas.width = 0;
+  thumbCanvas.height = 0;
 
   const sha256 = await sha256Hex(fullBlob);
   const storagePath = buildPhotoStoragePath(
@@ -293,6 +336,14 @@ export async function drainPhotoUploads(opts?: {
   const db = getSyncDb();
   const token = await workerConfig.getAccessToken();
   if (!token) return;
+
+  // Recover any uploads left stuck in 'uploading' after an iOS Safari tab suspension / camera switch.
+  if (activeUploads === 0) {
+    const stuck = await db.uploads.where('state').equals('uploading').toArray();
+    for (const s of stuck) {
+      await db.uploads.update(s.photo_id, { state: 'saved', next_try_at: 0 });
+    }
+  }
 
   while (activeUploads < MAX_CONCURRENT_UPLOADS) {
     const capacity = MAX_CONCURRENT_UPLOADS - activeUploads;

@@ -39,12 +39,11 @@ import {
   type GatePhotoSlotSpec,
 } from '@/components/gate/camera-photo-studio';
 import {
-  MiniYardSlotPicker,
   type SelectedYardSlot,
 } from '@/components/gate/mini-yard-slot-picker';
+import { YardBlockPicker } from '@/components/gate/yard-block-picker';
 import { useDepotSession, useSyncStatus } from '@/components/providers';
 import { SyncStatusPill } from '@/components/sync-status-pill';
-import { LocationChip } from '@/components/ui/location-chip';
 import { StatusChip } from '@/components/ui/status-chip';
 import { ZipDownloadButton } from '@/components/ui/zip-download-button';
 import {
@@ -349,6 +348,7 @@ export default function SurveyorPwaPage() {
 
   // Status / busy / Done summary
   const [submitting, setSubmitting] = useState(false);
+  const [submitStage, setSubmitStage] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [doneSummary, setDoneSummary] = useState<SubmittedSummary | null>(null);
 
@@ -651,6 +651,7 @@ export default function SurveyorPwaPage() {
     }
 
     setSubmitting(true);
+    setSubmitStage('Saving truck arrival…');
     try {
       let activeVisitId = visitId;
       let arrivalCmdId: string | undefined;
@@ -717,6 +718,7 @@ export default function SurveyorPwaPage() {
         }
       );
 
+      setSubmitStage('Saving survey…');
       const surveyRow = await waitForOutboxResult(surveyCmdId, 6_000);
       if (surveyRow?.state === 'needs_attention' || surveyRow?.state === 'rejected') {
         showToast('err', surveyRow.last_error ?? 'Survey submission was rejected.');
@@ -733,7 +735,11 @@ export default function SurveyorPwaPage() {
 
       // Flush all captured photos + photo.attach commands before showing completion
       // so the Desk sees every angle (8/8) immediately.
-      await waitForSurveyPhotosSynced(surveyId, { timeoutMs: 20_000 });
+      const photoCount = Object.keys(capturedPhotos).length;
+      if (photoCount > 0) {
+        setSubmitStage(`Syncing ${photoCount} photo(s) to Desk…`);
+        await waitForSurveyPhotosSynced(surveyId, { timeoutMs: 20_000 });
+      }
 
       let gatePassNo: string | null = null;
       let eirNo: string | null = null;
@@ -743,6 +749,7 @@ export default function SurveyorPwaPage() {
       // When "Submit to Desk for Review" is chosen, leave gate.in_complete for the desk so the desk
       // can review all prefilled surveyor details & photos, assign a slot, and issue the Gate Pass.
       if (activeVisitId && targetSlot && !sendToDesk) {
+        setSubmitStage(`Assigning Block ${targetSlot.block_code} & Gate Pass…`);
         const chosenTier = selectedSlot?.tier ?? 1;
         const resCmdId = await syncSend(
           'yard.reserve_slot',
@@ -791,7 +798,7 @@ export default function SurveyorPwaPage() {
         slotLabel:
           sendToDesk || !selectedSlot
             ? 'Sent to Desk for Review'
-            : `${selectedSlot.slotCode}-${selectedSlot.tier}`,
+            : `Block ${selectedSlot.blockCode}`,
         photoStatus: isPending ? 'Pending' : 'Complete',
         surveyType: opts.quick ? 'quick' : 'full',
         visitId: activeVisitId,
@@ -818,6 +825,7 @@ export default function SurveyorPwaPage() {
       showToast('err', err instanceof Error ? err.message : 'Unable to submit Gate-In survey.');
     } finally {
       setSubmitting(false);
+      setSubmitStage(null);
     }
   }
 
@@ -1040,8 +1048,8 @@ export default function SurveyorPwaPage() {
         </div>
       )}
 
-      {/* Main Scrollable Screen Body */}
-      <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+      {/* Main Scrollable Screen Body (iOS Safari safe: 16px form controls stop auto-zoom, overscroll-y-contain prevents sticking) */}
+      <div className="flex-1 space-y-3 overflow-y-auto overscroll-y-contain p-3.5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] [&_button]:touch-manipulation [&_input]:text-base [&_select]:text-base [&_textarea]:text-base">
         {/* 6-DIGIT PASSKEY LOCK SCREEN */}
         {screen === 'pin' && (
           <div className="space-y-4 pt-3">
@@ -1742,10 +1750,10 @@ export default function SurveyorPwaPage() {
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => void handleSubmitGateIn({ quick: true })}
-                  className="h-11 w-full rounded-xl border border-amber-400 bg-amber-50 font-bold text-amber-900 disabled:opacity-50"
+                  onClick={() => void handleSubmitGateIn({ quick: true, sendToDesk: true })}
+                  className="h-11 w-full touch-manipulation rounded-xl border border-amber-400 bg-amber-50 font-bold text-amber-900 disabled:opacity-50"
                 >
-                  Skip photos · Submit now (add later)
+                  {submitting ? (submitStage || 'Sending to Desk…') : 'Skip photos · Submit now (add later)'}
                 </button>
               </div>
             )}
@@ -1833,18 +1841,17 @@ export default function SurveyorPwaPage() {
             {giStep === 5 && (
               <div className="space-y-3 rounded-2xl border border-[#E2DBD0] bg-white p-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-bold">5. Yard Location Assignment</div>
-                  <LocationChip
-                    slotCode={selectedSlot?.slotCode ?? null}
-                    tier={selectedSlot?.tier ?? null}
-                    size="md"
-                  />
+                  <div className="text-sm font-bold">5. Yard Block Assignment</div>
+                  <span className="font-mono-code inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] bg-[#FAF8F4] px-2.5 py-1 text-xs font-bold text-[#0A1628]">
+                    <MapPin className="h-3.5 w-3.5 text-[#E88B2A]" />
+                    {selectedSlot ? `Block ${selectedSlot.blockCode}` : 'No block selected'}
+                  </span>
                 </div>
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
-                  Pick a free yard slot on the live map below to issue Gate Pass immediately, or <strong>Submit to Desk</strong> for slot assignment &amp; Gate Pass printing at Desk.
+                  Select a free yard <strong>block</strong> below to issue Gate Pass immediately, or <strong>Submit to Desk</strong> for review &amp; Gate Pass printing at Desk.
                 </div>
 
-                <MiniYardSlotPicker
+                <YardBlockPicker
                   blocks={blocks}
                   slots={slots}
                   sizeFt={sizeFt}
@@ -1862,7 +1869,7 @@ export default function SurveyorPwaPage() {
                     <button
                       type="button"
                       onClick={() => setGiStep(4)}
-                      className="h-11 rounded-xl border border-slate-300 px-4 font-semibold"
+                      className="h-11 touch-manipulation rounded-xl border border-slate-300 px-4 font-semibold"
                     >
                       Back
                     </button>
@@ -1870,18 +1877,18 @@ export default function SurveyorPwaPage() {
                       type="button"
                       disabled={submitting}
                       onClick={() => void handleSubmitGateIn({ quick: false, sendToDesk: true })}
-                      className="h-11 flex-1 rounded-xl border border-[#0A1628] bg-white font-bold text-[#0A1628] disabled:opacity-50"
+                      className="h-11 flex-1 touch-manipulation rounded-xl border border-[#0A1628] bg-white font-bold text-[#0A1628] disabled:opacity-50"
                     >
-                      {submitting ? 'Submitting…' : 'Submit to Desk'}
+                      {submitting ? (submitStage || 'Submitting…') : 'Submit to Desk'}
                     </button>
                   </div>
                   <button
                     type="button"
                     disabled={submitting || !selectedSlot}
                     onClick={() => void handleSubmitGateIn({ quick: false, sendToDesk: false })}
-                    className="h-11 w-full rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
+                    className="h-11 w-full touch-manipulation rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
                   >
-                    {submitting ? 'Saving…' : 'Assign Slot & Issue Gate Pass'}
+                    {submitting ? (submitStage || 'Saving…') : 'Assign Block & Issue Gate Pass'}
                   </button>
                 </div>
               </div>
@@ -2510,8 +2517,8 @@ export default function SurveyorPwaPage() {
         )}
       </div>
 
-      {/* Bottom 4-Tab Phone Nav */}
-      <nav className="grid shrink-0 grid-cols-4 border-t border-[#E2DBD0] bg-white">
+      {/* Bottom 4-Tab Phone Nav (iOS safe area padding) */}
+      <nav className="grid shrink-0 grid-cols-4 border-t border-[#E2DBD0] bg-white pb-[env(safe-area-inset-bottom)]">
         {(
           [
             { id: 'home', label: t.navHome, icon: Home },
@@ -2824,7 +2831,7 @@ export default function SurveyorPwaPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F4EFE6]">
+    <div className="min-h-[100dvh] bg-[#F4EFE6]">
       {/* Desktop (>=1024px, non-mobile browser): exact Remix phone frame + QR launch panel */}
       <div className="mx-auto grid max-w-6xl grid-cols-12 items-start gap-6 p-6">
         <div className="col-span-5 flex justify-center">

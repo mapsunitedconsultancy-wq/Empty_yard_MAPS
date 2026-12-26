@@ -25,9 +25,9 @@ import {
   type DiagramDamagePoint,
 } from '@/components/gate/container-diagram';
 import {
-  MiniYardSlotPicker,
   type SelectedYardSlot,
 } from '@/components/gate/mini-yard-slot-picker';
+import { YardBlockPicker } from '@/components/gate/yard-block-picker';
 import { useDepotSession } from '@/components/providers';
 import { ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { LocationChip } from '@/components/ui/location-chip';
@@ -119,7 +119,6 @@ function GateInContent() {
   const formRef = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<number>(1);
   const [step1Done, setStep1Done] = useState(false);
-  const [step2Done, setStep2Done] = useState(false);
   const [step3Done, setStep3Done] = useState(false);
 
   const [selectedPreAdviceId, setSelectedPreAdviceId] = useState<string | null>(
@@ -147,14 +146,12 @@ function GateInContent() {
   const [gate, setGate] = useState('Gate 1');
   const [lane, setLane] = useState('SL-1');
 
-  // Step 2 — Empty Return Details
+  // Backend return defaults (Step 2 Empty Return Details removed from Desk UI)
   const [inType, setInType] = useState('empty_return');
   const [fromPartyId, setFromPartyId] = useState('');
-  const [blRef, setBlRef] = useState('');
   const [adviceNo, setAdviceNo] = useState('');
-  const [sealRemoved, setSealRemoved] = useState(true);
 
-  // Step 3 — Survey & Condition (IICL Diagram Optional)
+  // Step 2 — Survey & Condition (IICL Diagram Optional)
   const [surveyMode, setSurveyMode] = useState<'full' | 'quick'>('full');
   const [grade, setGrade] = useState<'A' | 'B' | 'C' | 'D'>('B');
   const [cleanliness, setCleanliness] = useState('needs_sweep');
@@ -207,10 +204,6 @@ function GateInContent() {
     () => (masters?.parties ?? []).filter((p) => p.kind === 'transporter'),
     [masters]
   );
-  const customers = useMemo(
-    () => (masters?.parties ?? []).filter((p) => p.kind !== 'line' && p.kind !== 'transporter'),
-    [masters]
-  );
   const photoSlots = useMemo(() => masters?.photoSlots ?? [], [masters?.photoSlots]);
   const totalPhotoSlots = photoSlots.length || 8;
   const pendingPreAdvices = useMemo(
@@ -246,8 +239,7 @@ function GateInContent() {
       if (match.line_id) setOwnerPartyId(match.line_id);
       if (match.party_id) setFromPartyId(match.party_id);
       setStep1Done(true);
-      setStep2Done(true);
-      setStep(3);
+      setStep(2);
     }
   }, [searchParams, paQuery.data]);
 
@@ -412,12 +404,11 @@ function GateInContent() {
     }
 
     setStep1Done(true);
-    setStep2Done(true);
     setStep3Done(Boolean(p.survey));
     setPhotosSkippedLater(p.photo_count < totalPhotoSlots);
-    setStep(5);
+    setStep(4);
     setInfoMsg(
-      `Loaded surveyor Gate-In for ${formatContainerNo(p.container_no)}${p.survey?.number ? ` (${p.survey.number})` : ''} — ${p.photo_count} photo(s) uploaded. Review photos/details, pick a yard slot, and issue Gate Pass.`
+      `Loaded surveyor Gate-In for ${formatContainerNo(p.container_no)}${p.survey?.number ? ` (${p.survey.number})` : ''} — ${p.photo_count} photo(s) uploaded. Review photos/details, pick a yard block, and issue Gate Pass.`
     );
   }, [prefillQuery.data, totalPhotoSlots, photoSlots]);
 
@@ -557,8 +548,7 @@ function GateInContent() {
     if (pa.line_id) setOwnerPartyId(pa.line_id);
     if (pa.party_id) setFromPartyId(pa.party_id);
     setStep1Done(true);
-    setStep2Done(true);
-    setStep(3);
+    setStep(2);
     setInfoMsg(
       `Pre-advice loaded for ${pa.truck_no || pa.container_no || 'truck'} — jumped to Survey.`
     );
@@ -594,14 +584,11 @@ function GateInContent() {
         setStep1Done(true);
         setStep(2);
       } else if (step === 2) {
-        setStep2Done(true);
-        setStep(3);
-      } else if (step === 3) {
         setStep3Done(true);
-        setStep(surveyMode === 'quick' ? 5 : 4);
-      } else if (step === 4) {
-        setStep(5);
-      } else if (step === 5 && canSaveGateIn && !saving) {
+        setStep(surveyMode === 'quick' ? 4 : 3);
+      } else if (step === 3) {
+        setStep(4);
+      } else if (step === 4 && canSaveGateIn && !saving) {
         void handleCompleteGateIn();
       }
       return;
@@ -623,13 +610,10 @@ function GateInContent() {
         setStep1Done(true);
         setStep(2);
       } else if (step === 2) {
-        setStep2Done(true);
-        setStep(3);
-      } else if (step === 3) {
         setStep3Done(true);
-        setStep(surveyMode === 'quick' ? 5 : 4);
-      } else if (step === 4) {
-        setStep(5);
+        setStep(surveyMode === 'quick' ? 4 : 3);
+      } else if (step === 3) {
+        setStep(4);
       }
     }
   }
@@ -786,9 +770,7 @@ function GateInContent() {
       if (!loadedSurveyId || surveyEdited) {
         const combinedRemarks = [
           remarks.trim(),
-          blRef.trim() ? `[BL/Ref: ${blRef.trim()}]` : '',
           adviceNo.trim() ? `[Advice: ${adviceNo.trim()}]` : '',
-          sealRemoved ? '' : '[Old seal NOT removed]',
           roofSkipReason ? `[Roof skipped: ${roofSkipReason}]` : '',
         ]
           .filter(Boolean)
@@ -865,10 +847,10 @@ function GateInContent() {
         return;
       }
 
-      // 3) Strict slot assignment (never unplaced when completing Gate-In)
+      // 3) Strict block/slot assignment (never unplaced when completing Gate-In)
       if (!selectedSlotObj || !selectedSlot) {
-        setStep(5);
-        setErrorMsg('Please select a valid yard slot before issuing the Gate Pass.');
+        setStep(4);
+        setErrorMsg('Please select an available yard block before issuing the Gate Pass.');
         return;
       }
 
@@ -958,18 +940,15 @@ function GateInContent() {
     setSelectedPreAdviceId(null);
     setStep(1);
     setStep1Done(false);
-    setStep2Done(false);
     setStep3Done(false);
     setContainerNo('');
     setTruckNo('');
     setDriverName('');
     setDriverMobile('');
     setDriverLicence('');
-    setBlRef('');
     setAdviceNo('');
-    setSealRemoved(true);
     setSealNo('');
-    setRemarks('Sound, no structural damage found');
+    setRemarks('');
     setDamages([]);
     setDamageFormOpen(false);
     setCapturedPhotos([]);
@@ -994,14 +973,12 @@ function GateInContent() {
   }
 
   const lineName = lines.find((l) => l.id === ownerPartyId)?.name ?? '—';
-  const fromName = customers.find((c) => c.id === fromPartyId)?.name ?? '—';
 
   const stepItems = [
     { n: 1, label: 'Container', done: step1Done && iso.valid },
-    { n: 2, label: 'Details', done: step2Done },
-    { n: 3, label: surveyMode === 'quick' ? 'Quick Survey' : 'Survey', done: step3Done },
-    { n: 4, label: photosSkippedLater ? 'Photos (pending)' : 'Photos', done: allPhotosDone },
-    { n: 5, label: 'Slot & Save', done: Boolean(completed) },
+    { n: 2, label: surveyMode === 'quick' ? 'Quick Survey' : 'Survey', done: step3Done },
+    { n: 3, label: photosSkippedLater ? 'Photos (pending)' : 'Photos', done: allPhotosDone },
+    { n: 4, label: 'Block & Save', done: Boolean(completed) },
   ];
 
   return (
@@ -1041,7 +1018,7 @@ function GateInContent() {
               const next = surveyMode === 'quick' ? 'full' : 'quick';
               setSurveyMode(next);
               setPhotosSkippedLater(next === 'quick');
-              if (next === 'quick') setStep(3);
+              if (next === 'quick') setStep(2);
             }}
             className="shrink-0 rounded-lg bg-[#E88B2A] px-3 py-1.5 font-semibold text-[#0A1628]"
           >
@@ -1285,10 +1262,10 @@ function GateInContent() {
           </div>
         </div>
       ) : (
-        /* Main 5-Step Form + Sticky Summary Card */
+        /* Main 4-Step Form + Sticky Summary Card */
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-8" ref={formRef} onKeyDown={handleKeyDown}>
-            {/* Single-line 5-step pill stepper (exact AI Studio style) */}
+            {/* Single-line 4-step pill stepper */}
             <div className="flex flex-nowrap gap-1.5 overflow-x-auto rounded-xl border border-[#E2DBD0] bg-white p-2 dark:border-slate-800 dark:bg-slate-900">
               {stepItems.map((s) => (
                 <button
@@ -1472,95 +1449,8 @@ function GateInContent() {
                 </div>
               )}
 
-              {/* STEP 2 — Empty Return Details */}
+              {/* STEP 2 — Survey & Condition (IICL Diagram Optional) */}
               {step === 2 && (
-                <div className="space-y-4 text-xs">
-                  <h2 className="text-base font-semibold">2. Empty Return Details</h2>
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-slate-500">Return Type</label>
-                      <select
-                        value={inType}
-                        onChange={(e) => setInType(e.target.value)}
-                        className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"
-                      >
-                        <option value="empty_return">Import empty return</option>
-                        <option value="cfs_return">From CFS after destuffing</option>
-                        <option value="port_return">From port</option>
-                        <option value="off_hire">Off-hire from lessor</option>
-                        <option value="repo_in">Inter-depot transfer</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-slate-500">Consignee / Importer</label>
-                      <select
-                        value={fromPartyId}
-                        onChange={(e) => setFromPartyId(e.target.value)}
-                        className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-800"
-                      >
-                        <option value="">Select party (optional)</option>
-                        {customers.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-slate-500">BL / Import Reference</label>
-                      <input
-                        value={blRef}
-                        onChange={(e) => setBlRef(e.target.value)}
-                        placeholder="Optional BL / DO ref"
-                        className="font-mono-code h-11 w-full rounded-lg border border-slate-300 bg-transparent px-3 outline-none dark:border-slate-700"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-slate-500">Line Empty Return Advice No.</label>
-                      <input
-                        value={adviceNo}
-                        onChange={(e) => setAdviceNo(e.target.value)}
-                        placeholder="Optional return advice no."
-                        className="font-mono-code h-11 w-full rounded-lg border border-slate-300 bg-transparent px-3 outline-none dark:border-slate-700"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2 pt-2 sm:col-span-2">
-                      <input
-                        type="checkbox"
-                        id="seal-rem"
-                        checked={sealRemoved}
-                        onChange={(e) => setSealRemoved(e.target.checked)}
-                        className="accent-[#E88B2A]"
-                      />
-                      <label htmlFor="seal-rem">
-                        Old import seal removed &amp; container verified empty
-                      </label>
-                    </div>
-                  </div>
-                  <div className="flex justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setStep(1)}
-                      className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
-                    >
-                      ← Back
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStep2Done(true);
-                        setStep(3);
-                      }}
-                      className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
-                    >
-                      Save &amp; Continue →
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* STEP 3 — Survey & Condition (IICL Diagram Optional) */}
-              {step === 3 && (
                 <div
                   className="space-y-4 text-xs"
                   onChangeCapture={() => {
@@ -1574,7 +1464,7 @@ function GateInContent() {
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-semibold">
-                      3. Survey &amp; Condition (IICL Diagram Optional)
+                      2. Survey &amp; Condition (IICL Diagram Optional)
                     </h2>
                     <div className="flex gap-2">
                       <button
@@ -1585,7 +1475,7 @@ function GateInContent() {
                           setRemarks('Sound, no damage found');
                           if (loadedSurveyId) setSurveyEdited(true);
                           setStep3Done(true);
-                          setStep(surveyMode === 'quick' ? 5 : 4);
+                          setStep(surveyMode === 'quick' ? 4 : 3);
                         }}
                         className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700"
                       >
@@ -1740,7 +1630,7 @@ function GateInContent() {
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={() => setStep(2)}
+                      onClick={() => setStep(1)}
                       className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
                     >
                       ← Back
@@ -1763,19 +1653,19 @@ function GateInContent() {
                         type="button"
                         onClick={() => {
                           setStep3Done(true);
-                          setStep(surveyMode === 'quick' ? 5 : 4);
+                          setStep(surveyMode === 'quick' ? 4 : 3);
                         }}
                         className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
                       >
-                        {surveyMode === 'quick' ? 'Skip to Slot & Save →' : 'Confirm Survey →'}
+                        {surveyMode === 'quick' ? 'Skip to Block & Save →' : 'Confirm Survey →'}
                       </button>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* STEP 4 — Photos */}
-              {step === 4 && (
+              {/* STEP 3 — Photos */}
+              {step === 3 && (
                 <div className="space-y-4">
                   {remotePhotoCount > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
@@ -1807,7 +1697,7 @@ function GateInContent() {
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs">
                     <button
                       type="button"
-                      onClick={() => setStep(3)}
+                      onClick={() => setStep(2)}
                       className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
                     >
                       ← Back
@@ -1818,7 +1708,7 @@ function GateInContent() {
                         onClick={() => {
                           setPhotosSkippedLater(true);
                           setSurveyMode('quick');
-                          setStep(5);
+                          setStep(4);
                         }}
                         className="rounded-lg border border-amber-400 bg-amber-50 px-3.5 py-2 font-semibold text-amber-900 dark:bg-amber-950/35 dark:text-amber-200"
                       >
@@ -1828,29 +1718,28 @@ function GateInContent() {
                         type="button"
                         onClick={() => {
                           setPhotosSkippedLater(false);
-                          setStep(5);
+                          setStep(4);
                         }}
                         className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
                       >
-                        Yard Location &amp; Save →
+                        Yard Block &amp; Save →
                       </button>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* STEP 5 — Yard Location Assignment & LOLO */}
-              {step === 5 && (
+              {/* STEP 4 — Yard Block Assignment & LOLO */}
+              {step === 4 && (
                 <div className="space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-semibold">
-                      5. Yard Location Assignment &amp; LOLO
+                      4. Yard Block Assignment &amp; LOLO
                     </h2>
-                    <LocationChip
-                      slotCode={selectedSlot?.slotCode ?? null}
-                      tier={selectedSlot?.tier ?? null}
-                      size="md"
-                    />
+                    <span className="font-mono-code inline-flex items-center gap-1.5 rounded-lg border border-[#E2DBD0] bg-[#FAF8F4] px-2.5 py-1 text-xs font-bold text-[#0A1628] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+                      <MapPin className="h-3.5 w-3.5 text-[#E88B2A]" />
+                      {selectedSlot ? `Block ${selectedSlot.blockCode}` : 'No block selected'}
+                    </span>
                   </div>
 
                   {/* Surveyor Captured Photos Preview (if any) */}
@@ -1894,8 +1783,8 @@ function GateInContent() {
                     </div>
                   )}
 
-                  {/* Realtime Yard Map & Smart Slot Picker (Zero Unplaced) */}
-                  <MiniYardSlotPicker
+                  {/* Block-Only Yard Picker (no bay/row/tier arrangement picker) */}
+                  <YardBlockPicker
                     blocks={mapBlocks}
                     slots={mapSlots}
                     sizeFt={sizeFt}
@@ -1976,7 +1865,7 @@ function GateInContent() {
                       {!iso.valid ? iso.message : ''}
                       {!truckNo.trim() ? ' Truck number is required in Step 1.' : ''}
                       {iso.valid && truckNo.trim() && !selectedSlot
-                        ? ' Select a free yard slot above before issuing Gate Pass.'
+                        ? ' Select an available yard block above before issuing Gate Pass.'
                         : ''}
                     </div>
                   )}
@@ -1990,7 +1879,7 @@ function GateInContent() {
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={() => setStep(4)}
+                      onClick={() => setStep(surveyMode === 'quick' ? 2 : 3)}
                       className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
                     >
                       ← Back
@@ -2043,10 +1932,6 @@ function GateInContent() {
               <span className="text-slate-500">Truck</span>
               <span className="font-mono-code">{truckNo || '—'}</span>
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500">Return From</span>
-              <span className="max-w-[180px] truncate text-right">{fromName}</span>
-            </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-slate-500">Grade</span>
               <GradeChip grade={grade} />
@@ -2067,11 +1952,10 @@ function GateInContent() {
               </span>
             </div>
             <div className="flex items-center justify-between border-t border-slate-100 pt-2 dark:border-slate-800">
-              <span className="text-slate-500">Target Slot</span>
-              <LocationChip
-                slotCode={selectedSlot?.slotCode ?? null}
-                tier={selectedSlot?.tier ?? null}
-              />
+              <span className="text-slate-500">Target Block</span>
+              <span className="font-mono-code font-bold text-[#0A1628] dark:text-slate-100">
+                {selectedSlot ? `Block ${selectedSlot.blockCode}` : '—'}
+              </span>
             </div>
             <div className="space-y-1 border-t border-slate-100 pt-2 dark:border-slate-800">
               <div className="flex items-center justify-between">
