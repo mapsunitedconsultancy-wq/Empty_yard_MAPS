@@ -5,7 +5,7 @@
 
 import { formatIstDateTime } from '../domain/dates';
 import { getSyncDb } from './db';
-import { computeBackoffMs, syncSend } from './sender';
+import { computeBackoffMs, drain, syncSend } from './sender';
 import type { UploadRow } from './types';
 
 export const PHOTO_MAX_SIDE = 1600;
@@ -15,7 +15,7 @@ export const THUMB_MAX_BYTES = 40 * 1024; // 40 KB
 export const PHOTO_WARN_UNSENT = 300;
 export const PHOTO_MAX_UNSENT = 1_000;
 const TUS_CHUNK_SIZE = 6 * 1024 * 1024; // Supabase requires 6 MB chunks
-const MAX_CONCURRENT_UPLOADS = 2;
+const MAX_CONCURRENT_UPLOADS = 4;
 
 export interface CapturePhotoInput {
   file: Blob;
@@ -356,6 +356,77 @@ export async function drainPhotoUploads(opts?: {
 
     await Promise.all(tasks);
   }
+}
+
+/**
+ * Flushes all held/pending photos for a survey (TUS upload + photo.attach outbox apply)
+ * so the Desk immediately sees every captured photo (e.g. all 8/8) when opened.
+ * Resolves cleanly on timeout so offline/slow connections never block the surveyor.
+ */
+export async function waitForSurveyPhotosSynced(
+  surveyId: string,
+  opts?: { deviceId?: string | null; timeoutMs?: number }
+): Promise<{ uploaded: number; failed: number; total: number }> {
+  const db = getSyncDb();
+  const timeoutMs = opts?.timeoutMs ?? 20_000;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const rows = await db.uploads.where('survey_id').equals(surveyId).toArray();
+    if (rows.length === 0) {
+      return { uploaded: 0, failed: 0, total: 0 };
+    }
+
+    const now = Date.now();
+    const needsUpload = rows.some(
+      (r) =>
+        r.state === 'saved' ||
+        r.state === 'uploading' ||
+        (r.state === 'failed' && r.next_try_at <= now)
+    );
+    if (needsUpload) {
+      await drainPhotoUploads({ deviceId: opts?.deviceId ?? null });
+    }
+
+    const attachCmdIds = rows
+      .map((r) => r.attach_command_id)
+      .filter((id): id is string => Boolean(id));
+    const attachRows = attachCmdIds.length
+      ? await db.outbox.bulkGet(attachCmdIds)
+      : [];
+    const pendingAttach = attachRows.some(
+      (cmd) => cmd && (cmd.state === 'queued' || cmd.state === 'sending')
+    );
+    if (pendingAttach) {
+      await drain();
+    }
+
+    const freshRows = await db.uploads.where('survey_id').equals(surveyId).toArray();
+    if (freshRows.length === 0) {
+      return { uploaded: rows.length, failed: 0, total: rows.length };
+    }
+
+    const freshAttachIds = freshRows
+      .map((r) => r.attach_command_id)
+      .filter((id): id is string => Boolean(id));
+    const freshAttachRows = freshAttachIds.length
+      ? await db.outbox.bulkGet(freshAttachIds)
+      : [];
+    const allAttached =
+      freshRows.every((r) => r.state === 'uploaded' && Boolean(r.attach_command_id)) &&
+      freshAttachRows.every((cmd) => !cmd || cmd.state === 'applied');
+
+    if (allAttached) {
+      return { uploaded: freshRows.length, failed: 0, total: freshRows.length };
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+
+  const finalRows = await db.uploads.where('survey_id').equals(surveyId).toArray();
+  const uploaded = finalRows.filter((r) => r.state === 'uploaded').length;
+  const failed = finalRows.filter((r) => r.state === 'failed').length;
+  return { uploaded, failed, total: finalRows.length };
 }
 
 /** Delete local blob ONLY after server confirms both photo.attach applied AND SHA-256 verified_at. */

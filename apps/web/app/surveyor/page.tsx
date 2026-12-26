@@ -69,6 +69,7 @@ import {
   getSyncDb,
   releaseSurveyPhotos,
   syncSend,
+  waitForSurveyPhotosSynced,
   type OutboxRow,
 } from '@/lib/sync';
 
@@ -708,7 +709,7 @@ export default function SurveyorPwaPage() {
           cleanliness: opts.quick ? (finalGrade === 'A' ? 'clean' : 'needs_sweep') : cleanliness,
           send_to: opts.quick && qsCondition === 'Damaged' ? 'estimate' : sendTo,
           seal_no: opts.quick ? qsSeal.trim() || null : null,
-          remarks: finalRemarks || 'Sound, no damage found',
+          remarks: finalRemarks || '',
         },
         {
           depotId: activeDepotId,
@@ -729,6 +730,10 @@ export default function SurveyorPwaPage() {
       if (!activeVisitId) {
         await releaseSurveyPhotos(surveyId, null);
       }
+
+      // Flush all captured photos + photo.attach commands before showing completion
+      // so the Desk sees every angle (8/8) immediately.
+      await waitForSurveyPhotosSynced(surveyId, { timeoutMs: 20_000 });
 
       let gatePassNo: string | null = null;
       let eirNo: string | null = null;

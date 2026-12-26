@@ -663,7 +663,7 @@ function ReportsContent() {
               <input
                 value={recipients}
                 onChange={(e) => setRecipients(e.target.value)}
-                placeholder="ops@line.com, controller@line.com"
+                placeholder="recipient@company.com"
                 className="h-9 rounded-lg border border-slate-300 px-2.5 dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
@@ -707,7 +707,7 @@ function ReportsContent() {
               <input
                 value={savedName}
                 onChange={(e) => setSavedName(e.target.value)}
-                placeholder="e.g. MSC Morning Stock"
+                placeholder="e.g. Daily Morning Stock"
                 className="h-9 flex-1 rounded-lg border border-slate-300 px-2.5 dark:border-slate-700 dark:bg-slate-800"
               />
               <button

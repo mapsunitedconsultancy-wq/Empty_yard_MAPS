@@ -1120,6 +1120,10 @@ export function useVisitGateInPrefill(visitId: string | null) {
     queryKey: ['visit-gatein-prefill', visitId],
     enabled: Boolean(visitId) && isSupabaseConfigured(),
     staleTime: 0,
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d && d.photo_count < 8 ? 3_000 : false;
+    },
     queryFn: async (): Promise<VisitGateInPrefillData | null> => {
       const supabase = getSupabaseBrowserClient();
       const { data: v, error } = await supabase

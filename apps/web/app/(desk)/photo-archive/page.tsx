@@ -228,7 +228,7 @@ export default function PhotoArchivePage() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="e.g. MSCU, CMA, A-01..."
+              placeholder="Search container, line, or slot..."
               className="h-9 w-full rounded-lg border border-[#E2DBD0] pl-8 pr-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
