@@ -127,11 +127,21 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['masters-version', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['tariffs-data', depotId] });
       break;
+    case 'estimate.changed':
+    case 'estimate.priced':
+    case 'estimate.decided':
+    case 'repair.changed':
+      void queryClient.invalidateQueries({ queryKey: ['mr-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['approved-mr-estimates', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['invoices-data', depotId] });
+      break;
     case 'invoice.changed':
     case 'invoice.finalised':
     case 'invoice.credited':
     case 'invoice.irn_changed':
       void queryClient.invalidateQueries({ queryKey: ['invoices-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['approved-mr-estimates', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['mr-data', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['collections-data', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['damage-recovery', depotId] });
       break;

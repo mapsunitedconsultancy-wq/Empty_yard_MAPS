@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import {
+  useApprovedMrEstimates,
   useGateMasters,
   useInvoiceLines,
   useInvoicesData,
@@ -51,6 +52,7 @@ export default function InvoicesPage() {
   const mastersQuery = useGateMasters(activeDepotId);
   const tariffsQuery = useTariffsData(activeDepotId);
   const unbilledQuery = useUnbilledChargeCounts(activeDepotId);
+  const approvedMrQuery = useApprovedMrEstimates(activeDepotId);
 
   const [tab, setTab] = useState<'invoices' | 'credits'>('invoices');
   const [kindFilter, setKindFilter] = useState<'all' | 'tax' | 'cash'>('all');
@@ -93,6 +95,7 @@ export default function InvoicesPage() {
   const tariffRates = useMemo(() => tariffsQuery.data?.rates ?? [], [tariffsQuery.data]);
   const tariffLinks = useMemo(() => tariffsQuery.data?.links ?? [], [tariffsQuery.data]);
   const unbilledByParty = useMemo(() => unbilledQuery.data ?? {}, [unbilledQuery.data]);
+  const approvedMrByParty = useMemo(() => approvedMrQuery.data ?? {}, [approvedMrQuery.data]);
 
   const filtered = useMemo(() => {
     if (kindFilter === 'all') return regularInvoices;
@@ -126,6 +129,9 @@ export default function InvoicesPage() {
   }, [regularInvoices]);
 
   const selectedUnbilled = partyId ? (unbilledByParty[partyId] ?? { count: 0, taxablePaise: 0 }) : null;
+  const selectedApprovedMr = partyId
+    ? (approvedMrByParty[partyId] ?? { count: 0, taxablePaise: 0, numbers: [] })
+    : null;
 
   // Live Preview Calculator backed by real Postgres tariff_rates
   const calcPreferredTariffId = useMemo(() => {
@@ -159,6 +165,8 @@ export default function InvoicesPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['invoices-data', activeDepotId] }),
       queryClient.invalidateQueries({ queryKey: ['unbilled-charge-counts', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['approved-mr-estimates', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['mr-data', activeDepotId] }),
       queryClient.invalidateQueries({ queryKey: ['collections-data', activeDepotId] }),
       queryClient.invalidateQueries({ queryKey: ['damage-recovery', activeDepotId] }),
       activeInv
@@ -363,10 +371,12 @@ export default function InvoicesPage() {
                 <option value="">Select billing party…</option>
                 {parties.map((p) => {
                   const ub = unbilledByParty[p.id];
+                  const mr = approvedMrByParty[p.id];
                   return (
                     <option key={p.id} value={p.id}>
                       {p.short_name ? `${p.short_name} — ${p.name}` : p.name} ({p.kind})
                       {ub ? ` · ${ub.count} unbilled` : ''}
+                      {mr ? ` · ${mr.count} approved M&R` : ''}
                     </option>
                   );
                 })}
@@ -404,16 +414,22 @@ export default function InvoicesPage() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
             <div className="text-slate-600 dark:text-slate-300">
-              {selectedUnbilled ? (
-                <>
-                  Unbilled charges found:{' '}
+              {selectedUnbilled || selectedApprovedMr ? (
+                <span>
+                  Unbilled charges:{' '}
                   <strong className="font-mono-code text-[#B5630F] dark:text-[#E88B2A]">
-                    {selectedUnbilled.count}
+                    {selectedUnbilled?.count ?? 0}
                   </strong>{' '}
-                  ({formatInrFromPaise(selectedUnbilled.taxablePaise)} taxable)
-                </>
+                  ({formatInrFromPaise(selectedUnbilled?.taxablePaise ?? 0)})
+                  {' · '}
+                  Approved M&amp;R:{' '}
+                  <strong className="font-mono-code text-emerald-700 dark:text-emerald-400">
+                    {selectedApprovedMr?.count ?? 0}
+                  </strong>{' '}
+                  ({formatInrFromPaise(selectedApprovedMr?.taxablePaise ?? 0)} final excl. GST)
+                </span>
               ) : (
-                'Pick a billing party to preview unbilled LOLO, storage, wash & M&R charges.'
+                'Pick a billing party to preview unbilled charges and approved M&R estimates.'
               )}
             </div>
             <div className="flex gap-2">
@@ -740,21 +756,38 @@ export default function InvoicesPage() {
                           <td className="p-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex flex-wrap items-center justify-end gap-1">
                               {inv.status === 'draft' && (
-                                <button
-                                  type="button"
-                                  disabled={busyKey === `fin-${inv.id}`}
-                                  onClick={() =>
-                                    void runCommand(
-                                      `fin-${inv.id}`,
-                                      'billing.finalise_invoice',
-                                      { invoice_id: inv.id },
-                                      'Invoice finalised with gap-free FY series number.'
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
-                                >
-                                  <CheckCircle2 className="h-3 w-3" /> Finalise
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === `fin-${inv.id}`}
+                                    onClick={() =>
+                                      void runCommand(
+                                        `fin-${inv.id}`,
+                                        'billing.finalise_invoice',
+                                        { invoice_id: inv.id },
+                                        'Invoice finalised with gap-free FY series number.'
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                                  >
+                                    <CheckCircle2 className="h-3 w-3" /> Finalise
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyKey === `can-${inv.id}`}
+                                    onClick={() =>
+                                      void runCommand(
+                                        `can-${inv.id}`,
+                                        'billing.cancel_invoice',
+                                        { invoice_id: inv.id, reason: 'Cancelled from invoices desk' },
+                                        'Draft invoice cancelled — linked M&R estimates returned to Approved.'
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-300"
+                                  >
+                                    <XCircle className="h-3 w-3" /> Cancel Draft
+                                  </button>
+                                </>
                               )}
                               {(inv.status === 'final' || inv.status === 'credited') && (
                                 <button
@@ -877,7 +910,14 @@ export default function InvoicesPage() {
                         const gst = BigInt(ln.cgst_paise) + BigInt(ln.sgst_paise) + BigInt(ln.igst_paise);
                         return (
                           <tr key={ln.id}>
-                            <td className="p-2 font-medium">{ln.description}</td>
+                            <td className="p-2 font-medium">
+                              <div>{ln.description}</div>
+                              {typeof ln.quoted_paise === 'number' && ln.quoted_paise > 0 && (
+                                <div className="mt-0.5 text-[11px] font-normal text-slate-500">
+                                  Quoted {formatInrFromPaise(ln.quoted_paise, { showDecimals: false })} (excl. GST)
+                                </div>
+                              )}
+                            </td>
                             <td className="font-mono-code p-2">{ln.sac}</td>
                             <td className="font-mono-code p-2 text-right tabular-nums">{ln.qty}</td>
                             <td className="font-mono-code p-2 text-right tabular-nums">

@@ -58,11 +58,18 @@ export function EstimateDocument({ data }: { data: EstimatePdfData }) {
               ]}
             />
             <InfoTable
-              title="ESTIMATE TOTALS"
+              title="ESTIMATE TOTALS (EXCL. GST)"
               widthMm={91}
               rows={[
-                { label: 'Total Estimate', value: formatInrFromPaise(data.totalPaise), mono: true, bold: true },
-                { label: 'Approved Amt', value: formatInrFromPaise(data.approvedPaise), mono: true },
+                { label: 'Quoted Price', value: formatInrFromPaise(data.quotedPaise ?? data.totalPaise), mono: true, bold: true },
+                ...(data.lineOfferPaise ? [{ label: "Line's Price", value: formatInrFromPaise(data.lineOfferPaise), mono: true }] : []),
+                ...(data.counterPaise ? [{ label: 'Our Counter', value: formatInrFromPaise(data.counterPaise), mono: true }] : []),
+                {
+                  label: data.priceLocked ? 'Final Price (LOCKED)' : 'Approved Amt',
+                  value: formatInrFromPaise(data.finalPaise ?? data.approvedPaise),
+                  mono: true,
+                  bold: Boolean(data.priceLocked),
+                },
                 { label: 'Approval Ref', value: safeText(data.approvalRef), mono: true },
                 { label: 'Decided At', value: data.decidedAt ? `${formatIstDateTime(data.decidedAt)} IST` : 'Pending', mono: true },
               ]}
@@ -125,7 +132,7 @@ export function EstimateDocument({ data }: { data: EstimatePdfData }) {
                 </View>
               ))}
               <View style={{ marginTop: mm(1), borderTopWidth: 0.3, borderTopColor: COLORS.border, paddingTop: mm(1) }}>
-                <AmountInWordsBlock paise={data.totalPaise} />
+                <AmountInWordsBlock paise={data.finalPaise ?? data.totalPaise} />
               </View>
             </View>
             <View style={{ width: mm(80), flexDirection: 'row', gap: mm(4) }}>

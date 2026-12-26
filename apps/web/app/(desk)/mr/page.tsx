@@ -2,9 +2,10 @@
 
 import { useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
 import {
-  CheckCircle2,
   FileText,
+  Lock,
   MapPin,
   Play,
   Plus,
@@ -14,14 +15,21 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { MrPricePanel, MrStepChip } from '@/components/mr/mr-price-panel';
 import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
-import { StatusChip } from '@/components/ui/status-chip';
 import { useDailyStock, useMrData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
 import { formatInrFromPaise } from '@/lib/domain/money';
-import { syncSend } from '@/lib/sync';
+import {
+  formatRupeesWhole,
+  getFinalPaise,
+  getMrPriceStep,
+  getQuotedPaise,
+  isMrPriceLocked,
+} from '@/lib/domain/mr-price';
+import { drain, syncSend } from '@/lib/sync';
 
 interface DraftLine {
   locCode: string;
@@ -41,32 +49,46 @@ const EMPTY_LINE: DraftLine = {
   payer: 'line',
 };
 
-const PIPELINE_STAGES = [
-  'all',
-  'draft',
-  'sent',
-  'approved',
-  'partially_approved',
-  'under_repair',
-  'completed',
-  'rejected',
+const PRICE_STAGE_FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'quoted', label: '1 · Quoted' },
+  { key: 'line_price', label: '2 · Line price' },
+  { key: 'approved', label: '3 · Approved' },
+  { key: 'invoiced', label: '4 · Invoiced' },
+  { key: 'rejected', label: 'Rejected' },
 ] as const;
 
+type PriceStageFilter = (typeof PRICE_STAGE_FILTERS)[number]['key'];
+
+function isMissingMigrationError(err: unknown): boolean {
+  const msg = String((err as { message?: string; code?: string } | null)?.message ?? '');
+  const code = String((err as { code?: string } | null)?.code ?? '');
+  return (
+    ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(code) ||
+    msg.includes('estimate_prices') ||
+    msg.includes('price_step')
+  );
+}
+
 export default function MrEstimatesPage() {
+  const queryClient = useQueryClient();
   const { activeDepotId } = useDepotSession();
   const mrQuery = useMrData(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
 
   const [showDrawer, setShowDrawer] = useState(false);
+  const [selectedEstId, setSelectedEstId] = useState<string | null>(null);
   const [visitId, setVisitId] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([{ ...EMPTY_LINE }]);
-  const [stageFilter, setStageFilter] = useState<(typeof PIPELINE_STAGES)[number]>('all');
+  const [stageFilter, setStageFilter] = useState<PriceStageFilter>('all');
   const [search, setSearch] = useState('');
   const [note, setNote] = useState<string | null>(null);
 
-  const estimates = mrQuery.data?.estimates ?? [];
-  const repairs = mrQuery.data?.repairs ?? [];
-  const stock = stockQuery.data ?? [];
+  const estimates = useMemo(() => mrQuery.data?.estimates ?? [], [mrQuery.data]);
+  const repairs = useMemo(() => mrQuery.data?.repairs ?? [], [mrQuery.data]);
+  const allEstimateLines = useMemo(() => mrQuery.data?.lines ?? [], [mrQuery.data]);
+  const allPriceHistory = useMemo(() => mrQuery.data?.priceHistory ?? [], [mrQuery.data]);
+  const stock = useMemo(() => stockQuery.data ?? [], [stockQuery.data]);
 
   const stockByVisit = useMemo(() => {
     const map = new Map<string, (typeof stock)[number]>();
@@ -79,6 +101,26 @@ export default function MrEstimatesPage() {
     for (const r of repairs) map.set(r.estimate_id, r);
     return map;
   }, [repairs]);
+
+  const linesByEstimate = useMemo(() => {
+    const map = new Map<string, (typeof allEstimateLines)>();
+    for (const l of allEstimateLines) {
+      const list = map.get(l.estimate_id) ?? [];
+      list.push(l);
+      map.set(l.estimate_id, list);
+    }
+    return map;
+  }, [allEstimateLines]);
+
+  const historyByEstimate = useMemo(() => {
+    const map = new Map<string, (typeof allPriceHistory)>();
+    for (const h of allPriceHistory) {
+      const list = map.get(h.estimate_id) ?? [];
+      list.push(h);
+      map.set(h.estimate_id, list);
+    }
+    return map;
+  }, [allPriceHistory]);
 
   const previewTotals = useMemo(() => {
     let subtotalPaise = 0;
@@ -95,12 +137,17 @@ export default function MrEstimatesPage() {
   }, [lines]);
 
   const stageCounts = useMemo(() => {
-    const counts: Record<string, number> = { all: estimates.length };
-    for (const s of PIPELINE_STAGES) {
-      if (s !== 'all') counts[s] = 0;
-    }
+    const counts: Record<string, number> = {
+      all: estimates.length,
+      quoted: 0,
+      line_price: 0,
+      approved: 0,
+      invoiced: 0,
+      rejected: 0,
+    };
     for (const est of estimates) {
-      counts[est.status] = (counts[est.status] ?? 0) + 1;
+      const step = getMrPriceStep(est);
+      counts[step] = (counts[step] ?? 0) + 1;
     }
     return counts;
   }, [estimates]);
@@ -108,7 +155,8 @@ export default function MrEstimatesPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return estimates.filter((est) => {
-      if (stageFilter !== 'all' && est.status !== stageFilter) return false;
+      const step = getMrPriceStep(est);
+      if (stageFilter !== 'all' && step !== stageFilter) return false;
       if (!q) return true;
       const cNo = est.visit?.container?.number ?? '';
       const party = est.party?.short_name ?? est.party?.name ?? '';
@@ -120,12 +168,32 @@ export default function MrEstimatesPage() {
     });
   }, [estimates, stageFilter, search]);
 
+  const selectedEst = useMemo(
+    () => (selectedEstId ? estimates.find((e) => e.id === selectedEstId) ?? null : null),
+    [estimates, selectedEstId]
+  );
+
   const kpis = useMemo(() => {
-    const pending = estimates.filter((e) => e.status === 'draft' || e.status === 'sent').length;
-    const underRepair = estimates.filter((e) => e.status === 'under_repair').length;
-    const approvedValue = estimates.reduce((sum, e) => sum + (e.approved_paise || 0), 0);
-    return { total: estimates.length, pending, underRepair, approvedValue };
+    const awaitingLine = estimates.filter((e) => {
+      const s = getMrPriceStep(e);
+      return s === 'quoted' || s === 'line_price';
+    }).length;
+    const readyToInvoice = estimates.filter((e) => getMrPriceStep(e) === 'approved').length;
+    const finalApprovedPaise = estimates.reduce((sum, e) => {
+      const fp = getFinalPaise(e);
+      return sum + (fp ?? 0);
+    }, 0);
+    return { total: estimates.length, awaitingLine, readyToInvoice, finalApprovedPaise };
   }, [estimates]);
+
+  async function refreshMr() {
+    if (!activeDepotId) return;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['mr-data', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['approved-mr-estimates', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['invoices-data', activeDepotId] }),
+    ]);
+  }
 
   async function handleCreateEstimate(e: FormEvent) {
     e.preventDefault();
@@ -135,7 +203,7 @@ export default function MrEstimatesPage() {
       .map((l) => ({
         location_code: l.locCode.trim().toUpperCase(),
         damage_code: l.damageCode.trim().toUpperCase() || undefined,
-        repair_code: l.repairCode.trim().toUpperCase() || undefined,
+        method_code: l.repairCode.trim().toUpperCase() || undefined,
         labour_paise: Math.round((Number(l.labourRupees) || 0) * 100),
         material_paise: Math.round((Number(l.materialRupees) || 0) * 100),
         payer: l.payer,
@@ -149,31 +217,47 @@ export default function MrEstimatesPage() {
       },
       { depotId: activeDepotId }
     );
+    void drain();
     setVisitId('');
     setLines([{ ...EMPTY_LINE }]);
     setShowDrawer(false);
-    setNote('M&R Estimate draft saved on device — syncing to Supabase.');
+    setNote('M&R Estimate quoted from tariff — syncing to Supabase.');
+    setTimeout(() => void refreshMr(), 1200);
   }
 
-  async function runEstimateCmd(
-    type: 'estimate.send' | 'estimate.decide' | 'repair.start',
-    estimateId: string,
-    extra?: Record<string, unknown>
+  async function runQuickCmd(
+    type: 'estimate.send' | 'repair.start',
+    estimateId: string
   ) {
     if (!activeDepotId) return;
-    await syncSend(type, { estimate_id: estimateId, ...extra }, { depotId: activeDepotId });
-    setNote(`${type} queued on device.`);
+    await syncSend(type, { estimate_id: estimateId }, { depotId: activeDepotId });
+    void drain();
+    setNote(type === 'estimate.send' ? 'Quote sent to line — syncing.' : 'Repair job started — syncing.');
+    setTimeout(() => void refreshMr(), 1000);
   }
 
   async function handleRepairDone(repairJobId: string) {
     if (!activeDepotId) return;
     await syncSend('repair.done', { repair_job_id: repairJobId }, { depotId: activeDepotId });
-    setNote('Repair completion queued — charges grouped by payer.');
+    void drain();
+    setNote('Repair marked done.');
+    setTimeout(() => void refreshMr(), 1000);
   }
 
   if (mrQuery.isLoading) return <PageSkeleton title="M&R Estimates & Repairs" />;
   if (mrQuery.error) {
-    return <ErrorBanner message="Unable to load M&R estimates." onRetry={() => void mrQuery.refetch()} />;
+    return (
+      <div className="space-y-3">
+        <ErrorBanner
+          message={
+            isMissingMigrationError(mrQuery.error)
+              ? 'M&R price migration is not yet applied in Supabase. Run supabase/migrations/20261227003500_p5_mr_price_negotiation.sql in Supabase SQL Editor.'
+              : 'Unable to load M&R estimates.'
+          }
+          onRetry={() => void mrQuery.refetch()}
+        />
+      </div>
+    );
   }
 
   return (
@@ -182,7 +266,7 @@ export default function MrEstimatesPage() {
         <div>
           <h1 className="font-display text-2xl font-bold">M&amp;R (Estimates &amp; Repairs)</h1>
           <p className="text-xs text-slate-500">
-            IICL repair estimates, line approval pipeline, auto-approval limits, and workshop repair jobs
+            Quoted → Line price → Approved (locked) → Invoiced · prices exclude GST (added on the invoice)
           </p>
         </div>
         <button
@@ -202,25 +286,27 @@ export default function MrEstimatesPage() {
           <div className="font-mono-code mt-1 text-2xl font-bold">{kpis.total}</div>
         </div>
         <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-[11px] font-medium text-slate-500">Pending Approval</div>
-          <div className="font-mono-code mt-1 text-2xl font-bold text-amber-600">{kpis.pending}</div>
+          <div className="text-[11px] font-medium text-slate-500">Quoted / Line Price</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold text-amber-600">{kpis.awaitingLine}</div>
         </div>
         <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-[11px] font-medium text-slate-500">Under Repair</div>
-          <div className="font-mono-code mt-1 text-2xl font-bold text-blue-600">{kpis.underRepair}</div>
+          <div className="text-[11px] font-medium text-slate-500">Approved (Ready to Invoice)</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold text-emerald-600">{kpis.readyToInvoice}</div>
         </div>
         <div className="rounded-xl border border-[#E2DBD0] bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="text-[11px] font-medium text-slate-500">Approved Value</div>
-          <div className="font-mono-code mt-1 text-2xl font-bold text-emerald-600">
-            {formatInrFromPaise(kpis.approvedValue, { showDecimals: false })}
+          <div className="text-[11px] font-medium text-slate-500">Locked Final Value (Excl. GST)</div>
+          <div className="font-mono-code mt-1 text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+            {formatRupeesWhole(kpis.finalApprovedPaise)}
           </div>
         </div>
       </div>
 
       {note && (
-        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+        <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
           <span>{note}</span>
-          <button type="button" onClick={() => setNote(null)} className="text-emerald-700 hover:underline">Dismiss</button>
+          <button type="button" onClick={() => setNote(null)} className="text-emerald-700 hover:underline">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -334,41 +420,51 @@ export default function MrEstimatesPage() {
               <Plus className="h-3.5 w-3.5" /> Add IICL Line
             </button>
             <div className="flex flex-wrap items-center gap-4 text-xs">
-              <span className="font-mono-code text-slate-500">
-                Subtotal: {formatInrFromPaise(previewTotals.subtotalPaise)}
-              </span>
-              <span className="font-mono-code text-slate-500">
-                GST 18%: {formatInrFromPaise(previewTotals.gstPaise)}
-              </span>
               <span className="font-mono-code font-bold text-[#0A1628] dark:text-white">
-                Est. Total: {formatInrFromPaise(previewTotals.grandTotalPaise)}
+                Quoted (excl. GST): {formatInrFromPaise(previewTotals.subtotalPaise)}
+              </span>
+              <span className="font-mono-code text-slate-500">
+                + GST 18% on invoice: {formatInrFromPaise(previewTotals.gstPaise)}
               </span>
               <button
                 type="submit"
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 text-xs font-semibold text-[#0A1628]"
               >
-                <Plus className="h-3.5 w-3.5" /> Save Draft Estimate
+                <Plus className="h-3.5 w-3.5" /> Save Quoted Estimate
               </button>
             </div>
           </div>
         </form>
       )}
 
-      {/* Pipeline Stage Filter Pills + Search */}
+      {/* Selected Estimate 4-Step Price Panel */}
+      {selectedEst && activeDepotId && (
+        <MrPricePanel
+          depotId={activeDepotId}
+          estimate={selectedEst}
+          lines={linesByEstimate.get(selectedEst.id) ?? []}
+          history={historyByEstimate.get(selectedEst.id) ?? []}
+          onRefresh={refreshMr}
+          onNotice={setNote}
+          onClose={() => setSelectedEstId(null)}
+        />
+      )}
+
+      {/* Step Filter Pills + Search */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {PIPELINE_STAGES.map((stage) => (
+          {PRICE_STAGE_FILTERS.map((stage) => (
             <button
-              key={stage}
+              key={stage.key}
               type="button"
-              onClick={() => setStageFilter(stage)}
-              className={`rounded-full px-3 py-1 text-[11px] font-semibold capitalize transition ${
-                stageFilter === stage
+              onClick={() => setStageFilter(stage.key)}
+              className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                stageFilter === stage.key
                   ? 'bg-[#0A1628] text-white dark:bg-[#E88B2A] dark:text-[#0A1628]'
                   : 'border border-[#E2DBD0] bg-white text-slate-600 hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
               }`}
             >
-              {stage.replace('_', ' ')} ({stageCounts[stage] ?? 0})
+              {stage.label} ({stageCounts[stage.key] ?? 0})
             </button>
           ))}
         </div>
@@ -383,10 +479,13 @@ export default function MrEstimatesPage() {
         </div>
       </div>
 
-      {/* Estimates Table */}
+      {/* Estimates Table with Step chip, Quoted, Final */}
       <div className="overflow-hidden rounded-xl border border-[#E2DBD0] bg-white dark:border-slate-800 dark:bg-slate-900">
         {filtered.length === 0 ? (
-          <EmptyTableState title="No estimates match this stage" description="Create an estimate or switch stage filters." />
+          <EmptyTableState
+            title="No estimates match this step"
+            description="Create an estimate or switch step filters."
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -396,9 +495,9 @@ export default function MrEstimatesPage() {
                   <th className="px-3 py-2 font-semibold">Container</th>
                   <th className="px-3 py-2 font-semibold">Line</th>
                   <th className="px-3 py-2 font-semibold">Location</th>
-                  <th className="px-3 py-2 text-right font-semibold">Estimated</th>
-                  <th className="px-3 py-2 text-right font-semibold">Approved</th>
-                  <th className="px-3 py-2 font-semibold">Status</th>
+                  <th className="px-3 py-2 font-semibold">Step</th>
+                  <th className="px-3 py-2 text-right font-semibold">Quoted</th>
+                  <th className="px-3 py-2 text-right font-semibold">Final</th>
                   <th className="px-3 py-2 font-semibold">Created (IST)</th>
                   <th className="px-3 py-2 text-right font-semibold">Actions</th>
                 </tr>
@@ -407,8 +506,21 @@ export default function MrEstimatesPage() {
                 {filtered.map((est) => {
                   const st = stockByVisit.get(est.visit_id);
                   const activeRepair = repairByEstimate.get(est.id);
+                  const step = getMrPriceStep(est);
+                  const quotedPaise = getQuotedPaise(est);
+                  const finalPaise = getFinalPaise(est);
+                  const locked = isMrPriceLocked(est);
+                  const isSel = selectedEstId === est.id;
                   return (
-                    <tr key={est.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <tr
+                      key={est.id}
+                      onClick={() => setSelectedEstId(isSel ? null : est.id)}
+                      className={`cursor-pointer ${
+                        isSel
+                          ? 'bg-amber-50/70 dark:bg-amber-950/25'
+                          : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
                       <td className="font-mono-code px-3 py-2 font-semibold">{est.number}</td>
                       <td className="font-mono-code px-3 py-2">
                         {est.visit?.container?.number ? formatContainerNo(est.visit.container.number) : '—'}
@@ -417,7 +529,7 @@ export default function MrEstimatesPage() {
                         ) : null}
                       </td>
                       <td className="px-3 py-2">{est.party?.short_name ?? est.party?.name ?? '—'}</td>
-                      <td className="px-3 py-2">
+                      <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                         {st?.slot_code ? (
                           <Link
                             href={`/map?loc=${encodeURIComponent(st.slot_code)}`}
@@ -429,39 +541,49 @@ export default function MrEstimatesPage() {
                           <span className="text-slate-400">—</span>
                         )}
                       </td>
+                      <td className="px-3 py-2">
+                        <MrStepChip est={est} />
+                      </td>
                       <td className="font-mono-code px-3 py-2 text-right tabular-nums">
-                        {formatInrFromPaise(est.total_paise)}
+                        {formatRupeesWhole(quotedPaise)}
                       </td>
-                      <td className="font-mono-code px-3 py-2 text-right tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {formatInrFromPaise(est.approved_paise)}
+                      <td className="font-mono-code px-3 py-2 text-right tabular-nums">
+                        {finalPaise !== null ? (
+                          <span className="inline-flex items-center justify-end gap-1 font-bold text-emerald-700 dark:text-emerald-400">
+                            {formatRupeesWhole(finalPaise)}
+                            {locked && <Lock className="h-3 w-3" aria-label="Locked" />}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
                       </td>
-                      <td className="px-3 py-2"><StatusChip status={est.status} /></td>
-                      <td className="font-mono-code px-3 py-2 text-slate-500">{formatIstDateTime(est.created_at)}</td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="font-mono-code px-3 py-2 text-slate-500">
+                        {formatIstDateTime(est.created_at)}
+                      </td>
+                      <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
-                          {est.status === 'draft' && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEstId(isSel ? null : est.id)}
+                            className="inline-flex items-center gap-1 rounded border border-[#E2DBD0] bg-white px-2 py-1 text-[11px] font-semibold hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
+                          >
+                            {isSel ? 'Hide' : 'Price'}
+                          </button>
+                          {step === 'quoted' && est.status === 'draft' && (
                             <button
                               type="button"
-                              onClick={() => void runEstimateCmd('estimate.send', est.id)}
+                              onClick={() => void runQuickCmd('estimate.send', est.id)}
                               className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white"
                             >
                               <Send className="h-3 w-3" /> Send
                             </button>
                           )}
-                          {est.status === 'sent' && (
-                            <button
-                              type="button"
-                              onClick={() => void runEstimateCmd('estimate.decide', est.id, { decision: 'approved' })}
-                              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white"
-                            >
-                              <CheckCircle2 className="h-3 w-3" /> Approve
-                            </button>
-                          )}
-                          {(est.status === 'approved' || est.status === 'partially_approved') &&
-                            (!activeRepair || activeRepair.status !== 'under_repair') && (
+                          {(step === 'approved' || step === 'invoiced') &&
+                            (!activeRepair || activeRepair.status !== 'under_repair') &&
+                            activeRepair?.status !== 'done' && (
                               <button
                                 type="button"
-                                onClick={() => void runEstimateCmd('repair.start', est.id)}
+                                onClick={() => void runQuickCmd('repair.start', est.id)}
                                 className="inline-flex items-center gap-1 rounded bg-[#E88B2A] px-2 py-1 text-[11px] font-semibold text-[#0A1628]"
                               >
                                 <Play className="h-3 w-3" /> Start Repair

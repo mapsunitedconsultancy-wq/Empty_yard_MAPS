@@ -447,7 +447,7 @@ export async function loadEstimatePdfData(
   const { data: est, error } = await supabase
     .from('estimates')
     .select(
-      'id, depot_id, number, status, total_paise, approved_paise, sent_at, decided_at, approval_ref, party:parties(name), visit:container_visits(container:containers(number, iso_code))'
+      'id, depot_id, number, status, price_step, total_paise, quoted_paise, line_offer_paise, counter_paise, final_paise, price_locked, approved_paise, sent_at, decided_at, approval_ref, party:parties(name), visit:container_visits(container:containers(number, iso_code))'
     )
     .eq('id', estimateId)
     .maybeSingle();
@@ -467,10 +467,16 @@ export async function loadEstimatePdfData(
     header,
     estimateNo: est.number as string,
     status: est.status as string,
+    priceStep: (est.price_step as string | null) ?? null,
     containerNo: visit?.container?.number ?? '—',
     isoCode: visit?.container?.iso_code ?? null,
     partyName: party?.name ?? null,
     totalPaise: Number(est.total_paise ?? 0),
+    quotedPaise: est.quoted_paise !== null && est.quoted_paise !== undefined ? Number(est.quoted_paise) : null,
+    lineOfferPaise: est.line_offer_paise !== null && est.line_offer_paise !== undefined ? Number(est.line_offer_paise) : null,
+    counterPaise: est.counter_paise !== null && est.counter_paise !== undefined ? Number(est.counter_paise) : null,
+    finalPaise: est.final_paise !== null && est.final_paise !== undefined ? Number(est.final_paise) : null,
+    priceLocked: Boolean(est.price_locked),
     approvedPaise: Number(est.approved_paise ?? 0),
     sentAt: (est.sent_at as string | null) ?? null,
     decidedAt: (est.decided_at as string | null) ?? null,
@@ -590,7 +596,7 @@ export async function loadInvoicePdfData(
   const header = await loadDepotHeader(inv.depot_id as string, userEmail);
   const { data: lines } = await supabase
     .from('invoice_lines')
-    .select('description, sac, qty, rate_paise, taxable_paise, gst_pct, cgst_paise, sgst_paise, igst_paise, total_paise')
+    .select('description, quoted_paise, sac, qty, rate_paise, taxable_paise, gst_pct, cgst_paise, sgst_paise, igst_paise, total_paise')
     .eq('invoice_id', invoiceId)
     .order('created_at');
 
@@ -629,6 +635,7 @@ export async function loadInvoicePdfData(
     reprint,
     lines: (lines ?? []).map((l) => ({
       description: String(l.description ?? '—'),
+      quotedPaise: l.quoted_paise !== null && l.quoted_paise !== undefined ? Number(l.quoted_paise) : null,
       sac: String(l.sac ?? '996719'),
       qty: Number(l.qty ?? 1),
       ratePaise: Number(l.rate_paise ?? 0),

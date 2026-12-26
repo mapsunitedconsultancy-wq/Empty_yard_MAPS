@@ -8,3 +8,4 @@ export * from './map-colors';
 export * from './tariff';
 export * from './barcode';
 export * from './release-letter';
+export * from './mr-price';
