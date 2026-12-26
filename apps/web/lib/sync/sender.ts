@@ -210,10 +210,24 @@ async function runWithSenderLock(fn: () => Promise<void>): Promise<void> {
       do {
         inTabDrainAgain = false;
         if (typeof navigator !== 'undefined' && navigator.locks?.request) {
-          await navigator.locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => {
-            if (!lock) return;
+          // Guard against iOS Safari Web Locks hanging after returning from the native Camera app.
+          let ran = false;
+          const lockPromise = navigator.locks.request(
+            LOCK_NAME,
+            { ifAvailable: true },
+            async (lock) => {
+              if (!lock) return;
+              ran = true;
+              await fn();
+            }
+          );
+          const timeoutPromise = new Promise<'timeout'>((resolve) =>
+            setTimeout(() => resolve('timeout'), 3_000)
+          );
+          const raceResult = await Promise.race([lockPromise, timeoutPromise]);
+          if (raceResult === 'timeout' && !ran) {
             await fn();
-          });
+          }
         } else {
           await fn();
         }
@@ -355,6 +369,12 @@ export async function drain(): Promise<void> {
 
   await runWithSenderLock(async () => {
     const db = getSyncDb();
+
+    // Recover any outbox rows left stuck in 'sending' from an iOS Safari suspension.
+    const stuckSending = await db.outbox.where('state').equals('sending').toArray();
+    for (const s of stuckSending) {
+      await db.outbox.update(s.id, { state: 'queued', next_try_at: 0 });
+    }
 
     while (!deviceRevoked) {
       const claim = await db.transaction('rw', db.outbox, async () => {
@@ -606,6 +626,7 @@ export function startSyncLifecycle(): () => void {
   };
 
   window.addEventListener('online', onOnline);
+  window.addEventListener('pageshow', onOnline);
   document.addEventListener('visibilitychange', onVisibility);
 
   // Defer the first health probe slightly so it does not compete with initial Supabase queries.
@@ -624,6 +645,7 @@ export function startSyncLifecycle(): () => void {
   return () => {
     clearTimeout(initialProbeTimer);
     window.removeEventListener('online', onOnline);
+    window.removeEventListener('pageshow', onOnline);
     document.removeEventListener('visibilitychange', onVisibility);
     if (periodicTimer) {
       clearInterval(periodicTimer);
