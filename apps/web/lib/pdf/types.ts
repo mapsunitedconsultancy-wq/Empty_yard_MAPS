@@ -240,3 +240,44 @@ export interface ReleaseOrderPdfData {
   }>;
   reprint?: boolean;
 }
+
+export interface ReleaseLetterPdfLine {
+  sortNo: number;
+  containerNo: string;
+  typeCode: string;
+  status: 'MTY';
+  slotCode: string | null;
+  depotName: string;
+}
+
+export interface ReleaseLetterPdfData {
+  header: DepotPrintHeader;
+  id: string;
+  number: string | null;
+  status: 'draft' | 'issued' | 'partly_out' | 'completed' | 'cancelled';
+  letterheadKind: 'company' | 'line';
+  lineHeader?: {
+    name: string;
+    shortName?: string | null;
+    address: string;
+    phone?: string | null;
+    email?: string | null;
+    gstin?: string | null;
+  } | null;
+  printRefLine: boolean;
+  toName: string;
+  toAddress: string;
+  releaseToName: string;
+  chargesByName: string;
+  letterDate: string;
+  validTill: string | null;
+  subject: string;
+  body: string;
+  closing: string;
+  signatoryName: string;
+  signatoryDesignation: string;
+  stampDataUrl: string | null;
+  signatureDataUrl: string | null;
+  showLocation: boolean;
+  lines: ReleaseLetterPdfLine[];
+}

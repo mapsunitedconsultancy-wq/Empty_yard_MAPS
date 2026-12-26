@@ -4,15 +4,16 @@ import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, KeyRound, Map, Save, ShieldCheck, Smartphone, Upload, UserPlus } from 'lucide-react';
+import { CheckCircle2, FileText, KeyRound, Map, Save, ShieldCheck, Smartphone, Upload, UserPlus } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
+import { ReleaseLetterSettingsCard } from '@/components/settings/release-letter-settings-card';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useSettingsData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { syncSend } from '@/lib/sync';
 
-type SettingsTab = 'company' | 'layouts' | 'devices' | 'roles';
+type SettingsTab = 'company' | 'release-letter' | 'layouts' | 'devices' | 'roles';
 
 function SettingsInner() {
   const searchParams = useSearchParams();
@@ -23,7 +24,12 @@ function SettingsInner() {
 
   const initialTab = searchParams.get('tab');
   const [tab, setTab] = useState<SettingsTab>(
-    initialTab === 'roles' || initialTab === 'devices' || initialTab === 'layouts' ? initialTab : 'company'
+    initialTab === 'roles' ||
+      initialTab === 'devices' ||
+      initialTab === 'layouts' ||
+      initialTab === 'release-letter'
+      ? initialTab
+      : 'company'
   );
   const [note, setNote] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -276,6 +282,7 @@ function SettingsInner() {
       <div className="flex flex-wrap gap-1.5">
         {([
           { key: 'company', label: 'Company & Print Settings', icon: Save },
+          { key: 'release-letter', label: 'Release letter', icon: FileText },
           { key: 'layouts', label: `Yard Layouts (${layouts.length})`, icon: Map },
           { key: 'devices', label: `Devices & Blocks (${devices.length})`, icon: Smartphone },
           { key: 'roles', label: `Users & Roles (${members.length})`, icon: ShieldCheck },
@@ -355,6 +362,14 @@ function SettingsInner() {
             </button>
           </div>
         </form>
+      )}
+
+      {tab === 'release-letter' && activeDepotId && (
+        <ReleaseLetterSettingsCard
+          depotId={activeDepotId}
+          initialRaw={depot.settings?.release_letter}
+          onSaved={(msg) => setNote(msg)}
+        />
       )}
 
       {tab === 'layouts' && (

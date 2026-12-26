@@ -7,3 +7,4 @@ export * from './yard-view';
 export * from './map-colors';
 export * from './tariff';
 export * from './barcode';
+export * from './release-letter';

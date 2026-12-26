@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  FileText,
   Lock,
   Unlock,
 } from 'lucide-react';
@@ -66,7 +67,7 @@ export default function ContainerDetailPage({
     );
   }
 
-  const { container, currentVisit, visits, flags, placement, gateTxs, surveys, photos, washJobs, estimates, ptiChecks, charges } = data;
+  const { container, currentVisit, visits, flags, placement, gateTxs, surveys, photos, washJobs, estimates, ptiChecks, charges, activeReleaseLetter } = data;
   const iso = validateIsoContainer(container.number as string);
   const openFlags = flags.filter((f) => !f.cleared_at);
   const ownerObj = container.owner as unknown as { name?: string } | null;
@@ -134,6 +135,23 @@ export default function ContainerDetailPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {activeReleaseLetter?.id && (
+              <Link
+                href={`/release-orders?tab=letters&letter=${encodeURIComponent(activeReleaseLetter.id)}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 text-xs font-semibold text-sky-800 hover:bg-sky-100"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                {activeReleaseLetter.number ?? 'Release Letter'}
+              </Link>
+            )}
+            {currentVisit && !currentVisit.out_at && currentVisit.status !== 'On hold' && !activeReleaseLetter?.id && (
+              <Link
+                href={`/release-orders?tab=letters&new=1&containers=${encodeURIComponent(String(container.number))}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#E2DBD0] bg-white px-3 text-xs font-semibold text-[#0A1628] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <FileText className="h-3.5 w-3.5 text-[#E88B2A]" /> Release letter
+              </Link>
+            )}
             {currentVisit && (
               <ZipDownloadButton
                 url={`/api/docs/container-bundle/${encodeURIComponent(currentVisit.id as string)}`}

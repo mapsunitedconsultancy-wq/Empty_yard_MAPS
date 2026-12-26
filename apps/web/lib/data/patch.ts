@@ -63,6 +63,27 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
+      break;
+    case 'letter.changed':
+    case 'letter.issued':
+    case 'letter.cancelled':
+    case 'letter.reprinted':
+      void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
+      break;
+    case 'ro.changed':
+    case 'ro.allocated':
+      void queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
+      break;
+    case 'settings.changed':
+      void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['settings-data', depotId] });
       break;
     case 'layout.activated':
       void queryClient.invalidateQueries({ queryKey: ['yard-layout-geometry', depotId] });
