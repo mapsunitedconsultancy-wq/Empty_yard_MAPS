@@ -1986,11 +1986,11 @@ export function useMrData(depotId: string | null) {
     staleTime: 10_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [estRes, repRes] = await Promise.all([
+      const [estRes, repRes, linesRes, pricesRes] = await Promise.all([
         supabase
           .from('estimates')
           .select(
-            'id, number, visit_id, party_id, status, total_paise, approved_paise, sent_at, decided_at, approval_ref, created_at, visit:container_visits(id, container:containers(number, iso_code)), party:parties(name, short_name)'
+            'id, number, visit_id, party_id, status, price_step, total_paise, quoted_paise, line_offer_paise, line_offer_by, line_offer_channel, line_offer_at, counter_paise, last_offer_side, final_paise, approved_paise, price_locked, reject_reason, approver_name, invoice_id, invoice_no, sent_at, decided_at, approval_ref, created_at, visit:container_visits(id, container:containers(number, iso_code)), party:parties(name, short_name)'
           )
           .eq('depot_id', depotId!)
           .order('created_at', { ascending: false })
@@ -2001,9 +2001,25 @@ export function useMrData(depotId: string | null) {
           .eq('depot_id', depotId!)
           .order('created_at', { ascending: false })
           .limit(100),
+        supabase
+          .from('estimate_lines')
+          .select(
+            'id, estimate_id, location_code, component, damage_code, method_code, qty, labour_hrs, labour_paise, material_paise, line_total_paise, payer, line_status'
+          )
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: true })
+          .limit(1000),
+        supabase
+          .from('estimate_prices')
+          .select('id, estimate_id, action, amount_paise, actor_user_id, actor_name, channel, note, created_at')
+          .eq('depot_id', depotId!)
+          .order('created_at', { ascending: false })
+          .limit(1000),
       ]);
       if (estRes.error) throw estRes.error;
       if (repRes.error) throw repRes.error;
+      if (linesRes.error) throw linesRes.error;
+      if (pricesRes.error) throw pricesRes.error;
       return {
         estimates: (estRes.data ?? []) as Array<{
           id: string;
@@ -2011,8 +2027,22 @@ export function useMrData(depotId: string | null) {
           visit_id: string;
           party_id: string | null;
           status: string;
+          price_step: string;
           total_paise: number;
+          quoted_paise: number | null;
+          line_offer_paise: number | null;
+          line_offer_by: string | null;
+          line_offer_channel: string | null;
+          line_offer_at: string | null;
+          counter_paise: number | null;
+          last_offer_side: string | null;
+          final_paise: number | null;
           approved_paise: number;
+          price_locked: boolean;
+          reject_reason: string | null;
+          approver_name: string | null;
+          invoice_id: string | null;
+          invoice_no: string | null;
           sent_at: string | null;
           decided_at: string | null;
           approval_ref: string | null;
@@ -2029,7 +2059,74 @@ export function useMrData(depotId: string | null) {
           done_at: string | null;
           created_at: string;
         }>,
+        lines: (linesRes.data ?? []) as Array<{
+          id: string;
+          estimate_id: string;
+          location_code: string;
+          component: string;
+          damage_code: string;
+          method_code: string;
+          qty: number;
+          labour_hrs: number;
+          labour_paise: number;
+          material_paise: number;
+          line_total_paise: number;
+          payer: string;
+          line_status: string;
+        }>,
+        priceHistory: (pricesRes.data ?? []) as Array<{
+          id: string;
+          estimate_id: string;
+          action:
+            | 'quoted'
+            | 'sent'
+            | 'line_offer'
+            | 'counter'
+            | 'accepted'
+            | 'rejected'
+            | 'invoiced'
+            | 'invoice_cancelled';
+          amount_paise: number | null;
+          actor_user_id: string | null;
+          actor_name: string;
+          channel: string | null;
+          note: string | null;
+          created_at: string;
+        }>,
       };
+    },
+  });
+}
+
+export function useApprovedMrEstimates(depotId: string | null) {
+  return useQuery({
+    queryKey: ['approved-mr-estimates', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('estimates')
+        .select('id, party_id, number, quoted_paise, final_paise, total_paise')
+        .eq('depot_id', depotId!)
+        .eq('price_step', 'approved')
+        .eq('price_locked', true)
+        .is('invoice_id', null)
+        .limit(500);
+      if (error) {
+        // Gracefully return empty if migration not yet applied
+        return {} as Record<string, { count: number; taxablePaise: number; numbers: string[] }>;
+      }
+      const byParty = new Map<string, { count: number; taxablePaise: number; numbers: string[] }>();
+      for (const row of data ?? []) {
+        const key = row.party_id ? String(row.party_id) : '__none__';
+        const prev = byParty.get(key) ?? { count: 0, taxablePaise: 0, numbers: [] };
+        prev.count += 1;
+        prev.taxablePaise += Number(row.final_paise ?? row.total_paise ?? 0);
+        prev.numbers.push(String(row.number));
+        byParty.set(key, prev);
+      }
+      return Object.fromEntries(byParty.entries());
     },
   });
 }
@@ -2121,7 +2218,7 @@ export function useInvoiceLines(invoiceId: string | null) {
       const { data, error } = await supabase
         .from('invoice_lines')
         .select(
-          'id, invoice_id, charge_id, description, sac, qty, rate_paise, taxable_paise, gst_pct, cgst_paise, sgst_paise, igst_paise, total_paise'
+          'id, invoice_id, charge_id, estimate_id, quoted_paise, description, sac, qty, rate_paise, taxable_paise, gst_pct, cgst_paise, sgst_paise, igst_paise, total_paise'
         )
         .eq('invoice_id', invoiceId!)
         .order('created_at', { ascending: true });
@@ -2130,6 +2227,8 @@ export function useInvoiceLines(invoiceId: string | null) {
         id: string;
         invoice_id: string;
         charge_id: string | null;
+        estimate_id: string | null;
+        quoted_paise: number | null;
         description: string;
         sac: string;
         qty: number;

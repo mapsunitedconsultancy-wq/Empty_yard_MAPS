@@ -147,7 +147,13 @@ export function TaxInvoiceDocument({ data }: { data: TaxInvoicePdfData }) {
               <Text style={{ width: mm(8), fontSize: 7, fontFamily: 'NotoSansMono' }}>{i + 1}</Text>
               <View style={{ width: mm(62) }}>
                 <Text style={{ fontSize: 7.5, color: COLORS.navy }}>{safeText(line.description)}</Text>
-                {line.tariffName && <Text style={{ fontSize: 6.2, color: COLORS.slateMid }}>{line.tariffName}</Text>}
+                {line.quotedPaise ? (
+                  <Text style={{ fontSize: 6.2, color: COLORS.slateMid }}>
+                    Quoted {formatInrFromPaise(line.quotedPaise, { showDecimals: false })} (excl. GST)
+                  </Text>
+                ) : line.tariffName ? (
+                  <Text style={{ fontSize: 6.2, color: COLORS.slateMid }}>{line.tariffName}</Text>
+                ) : null}
               </View>
               <Text style={{ width: mm(14), fontSize: 7, fontFamily: 'NotoSansMono' }}>{safeText(line.sac)}</Text>
               <Text style={{ width: mm(12), fontSize: 7, fontFamily: 'NotoSansMono', textAlign: 'right' }}>{line.qty}</Text>

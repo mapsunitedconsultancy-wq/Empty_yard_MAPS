@@ -130,10 +130,16 @@ export interface EstimatePdfData {
   header: DepotPrintHeader;
   estimateNo: string;
   status: string;
+  priceStep?: string | null;
   containerNo: string;
   isoCode: string | null;
   partyName: string | null;
   totalPaise: number;
+  quotedPaise?: number | null;
+  lineOfferPaise?: number | null;
+  counterPaise?: number | null;
+  finalPaise?: number | null;
+  priceLocked?: boolean;
   approvedPaise: number;
   sentAt: string | null;
   decidedAt: string | null;
@@ -178,6 +184,7 @@ export interface PtiCertPdfData {
 export interface InvoicePdfLine {
   description: string;
   tariffName?: string | null;
+  quotedPaise?: number | null;
   sac: string;
   qty: number;
   ratePaise: number;
