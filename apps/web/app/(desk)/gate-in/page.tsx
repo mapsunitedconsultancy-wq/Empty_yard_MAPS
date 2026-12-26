@@ -363,7 +363,7 @@ function GateInContent() {
       setCleanliness(p.survey.cleanliness);
       setSendTo(p.survey.send_to);
       setSealNo(p.survey.seal_no ?? '');
-      setRemarks(p.survey.remarks || 'Sound, no structural damage found');
+      setRemarks(p.survey.remarks || '');
       setSurveyEdited(false);
     }
 
@@ -420,6 +420,39 @@ function GateInContent() {
       `Loaded surveyor Gate-In for ${formatContainerNo(p.container_no)}${p.survey?.number ? ` (${p.survey.number})` : ''} — ${p.photo_count} photo(s) uploaded. Review photos/details, pick a yard slot, and issue Gate Pass.`
     );
   }, [prefillQuery.data, totalPhotoSlots, photoSlots]);
+
+  // Continuously merge newly synced surveyor photos into capturedPhotos without clobbering form edits.
+  useEffect(() => {
+    const p = prefillQuery.data;
+    if (!p || p.visit_id !== visitId) return;
+    setRemotePhotoCount(p.photo_count);
+    setPhotosSkippedLater(p.photo_count < totalPhotoSlots);
+    if (p.photos.length === 0) return;
+
+    setCapturedPhotos((prev) => {
+      const existingIds = new Set(prev.map((item) => item.photoId));
+      const incoming = p.photos
+        .filter((ph) => !existingIds.has(ph.photoId))
+        .map((ph) => {
+          const norm = normalizePhotoAngle(ph.slotCode);
+          const matchedSpec =
+            photoSlots.find((s) => normalizePhotoAngle(s.code) === norm) ??
+            photoSlots.find((s) => s.code.toUpperCase() === ph.slotCode.toUpperCase());
+          return {
+            photoId: ph.photoId,
+            slotCode: matchedSpec?.code ?? norm,
+            slotLabel: matchedSpec?.label ?? ph.slotCode,
+            url: ph.signedUrl,
+            bytes: ph.bytes,
+            sha256: ph.sha256,
+            takenAt: ph.takenAt,
+            source: ph.source,
+          } satisfies CapturedGatePhoto;
+        });
+      if (incoming.length === 0) return prev;
+      return [...prev, ...incoming];
+    });
+  }, [prefillQuery.data, visitId, photoSlots, totalPhotoSlots]);
 
   const pendingSurveyorVisits = pendingSurveyorQuery.data ?? [];
 
