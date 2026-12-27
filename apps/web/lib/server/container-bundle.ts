@@ -1,10 +1,22 @@
 import React from 'react';
 import { renderToBuffer, type DocumentProps } from '@react-pdf/renderer';
 import { formatIstDateTime } from '@/lib/domain/dates';
-import { loadGateDocPdfData } from '@/lib/pdf/data';
+import { ChargesStatementDocument } from '@/lib/pdf/charges-statement';
+import { CleaningCertDocument } from '@/lib/pdf/cleaning-cert';
+import {
+  loadChargesStatementPdfData,
+  loadCleaningCertPdfData,
+  loadEstimatePdfData,
+  loadGateDocPdfData,
+  loadInvoicePdfData,
+  loadPtiCertPdfData,
+} from '@/lib/pdf/data';
 import { EirDocument } from '@/lib/pdf/eir';
+import { EstimateDocument } from '@/lib/pdf/estimate';
 import { GatePassDocument } from '@/lib/pdf/gate-pass';
+import { TaxInvoiceDocument } from '@/lib/pdf/invoice';
 import { FIXED_PHOTO_ANGLES, normalizePhotoAngle } from '@/lib/pdf/parts';
+import { PtiCertDocument } from '@/lib/pdf/pti';
 import { SurveyReportDocument } from '@/lib/pdf/survey';
 import type { ZipEntryInput } from '@/lib/server/zip';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
@@ -13,6 +25,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function safeFileSegment(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') || 'doc';
+}
+
+function isGateOutStage(stage?: string | null): boolean {
+  const s = String(stage ?? '').trim().toUpperCase();
+  return s === 'GATE_OUT' || s === 'OUT';
 }
 
 function detectImageExtension(buf: Uint8Array, storagePath: string): string {
@@ -71,6 +88,7 @@ export interface VisitBundleManifest {
   visit_id: string;
   status: string;
   grade: string | null;
+  is_gated_out: boolean;
   gate_in_ist: string | null;
   gate_out_ist: string | null;
   generated_at_ist: string;
@@ -78,7 +96,9 @@ export interface VisitBundleManifest {
   reports_included: string[];
   reports_missing: string[];
   photos_count: number;
-  photos: Array<{ file: string; slot_code: string; sha256: string | null }>;
+  gate_in_photos_count: number;
+  gate_out_photos_count: number;
+  photos: Array<{ file: string; stage: string; slot_code: string; sha256: string | null }>;
 }
 
 export interface ResolvedVisitSummary {
@@ -152,8 +172,12 @@ export async function resolveVisitByIdOrContainer(
 }
 
 /**
- * Collects a visit's 3 PDF reports (Survey, Gate Pass, EIR) and all submitted photos
- * into ZIP entries under an optional folder prefix. Uses user cookie session (RLS only).
+ * Collects a complete visit ZIP package using user cookie session (RLS enforced):
+ * - Gate-In stage: Survey Report PDF, Gate Pass PDF, EIR PDF + photos/gate-in/*
+ * - Gate-Out stage (once gated out or Gate-Out photos/work exist): adds Gate-Out
+ *   Gate Pass & EIR, Charges Statement / Invoice PDF (with M&R, Wash, PTI, LOLO,
+ *   Storage), any linked Tax Invoice PDF, M&R Estimate PDFs, Cleaning Certificates,
+ *   PTI Certificates, Release Letter PDF (if stored), and photos/gate-out/*.
  */
 export async function buildVisitBundleEntries(
   visit: ResolvedVisitSummary,
@@ -163,8 +187,9 @@ export async function buildVisitBundleEntries(
   const supabase = await getSupabaseServerClient();
   const folder = prefix ? `${safeFileSegment(prefix)}/` : '';
   const now = new Date();
+  const isGatedOut = Boolean(visit.out_at);
 
-  const [txRes, svRes] = await Promise.all([
+  const [txRes, svRes, estRes, washRes, ptiRes, rlRes] = await Promise.all([
     supabase
       .from('gate_transactions')
       .select('direction, gate_pass_no, eir_no, occurred_at')
@@ -175,6 +200,25 @@ export async function buildVisitBundleEntries(
       .select('id, number, kind, occurred_at')
       .eq('visit_id', visit.id)
       .order('occurred_at', { ascending: false }),
+    supabase
+      .from('estimates')
+      .select('id, number, invoice_id')
+      .eq('visit_id', visit.id)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('wash_jobs')
+      .select('id, certificate_no, status')
+      .eq('visit_id', visit.id)
+      .order('created_at', { ascending: true }),
+    supabase
+      .from('pti_checks')
+      .select('id, certificate_no')
+      .eq('visit_id', visit.id)
+      .order('checked_at', { ascending: true }),
+    supabase
+      .from('release_letter_lines')
+      .select('letter:release_letters(id, number, pdf_path)')
+      .eq('visit_id', visit.id),
   ]);
 
   const gateTxs = (txRes.data ?? []) as Array<{
@@ -190,18 +234,28 @@ export async function buildVisitBundleEntries(
     occurred_at: string;
   }>;
 
-  const gatePassNos = Array.from(
-    new Set(gateTxs.map((t) => t.gate_pass_no).filter((v): v is string => Boolean(v)))
-  );
-  const eirNos = Array.from(
-    new Set(gateTxs.map((t) => t.eir_no).filter((v): v is string => Boolean(v)))
-  );
+  const gpEntries: Array<{ number: string; dir: string }> = [];
+  const gpSeen = new Set<string>();
+  const eirEntries: Array<{ number: string; dir: string }> = [];
+  const eirSeen = new Set<string>();
+  for (const tx of gateTxs) {
+    const dir = String(tx.direction ?? '').toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    if (tx.gate_pass_no && !gpSeen.has(tx.gate_pass_no)) {
+      gpSeen.add(tx.gate_pass_no);
+      gpEntries.push({ number: tx.gate_pass_no, dir });
+    }
+    if (tx.eir_no && !eirSeen.has(tx.eir_no)) {
+      eirSeen.add(tx.eir_no);
+      eirEntries.push({ number: tx.eir_no, dir });
+    }
+  }
+
   const primarySurvey = surveys.find((s) => s.kind === 'gate_in') ?? surveys[0] ?? null;
 
   const surveyIds = surveys.map((s) => s.id);
   const photosQuery = supabase
     .from('photos')
-    .select('id, slot_code, storage_path, thumb_path, sha256, taken_at, is_sample')
+    .select('id, slot_code, stage, storage_path, thumb_path, sha256, taken_at, is_sample')
     .eq('is_current', true);
 
   const photosRes =
@@ -216,6 +270,7 @@ export async function buildVisitBundleEntries(
   const photoRows = (photosRes.data ?? []) as Array<{
     id: string;
     slot_code: string;
+    stage: string | null;
     storage_path: string | null;
     thumb_path: string | null;
     sha256: string | null;
@@ -223,12 +278,16 @@ export async function buildVisitBundleEntries(
     is_sample: boolean | null;
   }>;
 
+  const hasGateOutPhotos = photoRows.some((p) => isGateOutStage(p.stage));
+  const includeGateOutPackage = isGatedOut || hasGateOutPhotos;
+
   const entries: ZipEntryInput[] = [];
   const includedReports: string[] = [];
   const missingReports: string[] = [];
-  const includedPhotos: Array<{ file: string; slot_code: string; sha256: string | null }> = [];
+  const includedPhotos: Array<{ file: string; stage: string; slot_code: string; sha256: string | null }> = [];
   const reportTasks: Array<Promise<void>> = [];
 
+  // 01. Survey Report PDF (Gate-In)
   if (primarySurvey) {
     reportTasks.push(
       (async () => {
@@ -257,13 +316,14 @@ export async function buildVisitBundleEntries(
     missingReports.push('Survey Report (not yet submitted)');
   }
 
-  if (gatePassNos.length > 0) {
-    for (const gpNo of gatePassNos) {
+  // 02. Gate Pass PDFs (IN and OUT)
+  if (gpEntries.length > 0) {
+    for (const gp of gpEntries) {
       reportTasks.push(
         (async () => {
-          const data = await loadGateDocPdfData('gatepass', gpNo, userEmail, false);
+          const data = await loadGateDocPdfData('gatepass', gp.number, userEmail, false);
           if (!data) {
-            missingReports.push(`Gate Pass ${gpNo} (data unavailable)`);
+            missingReports.push(`Gate Pass ${gp.number} (data unavailable)`);
             return;
           }
           const bytes = await renderPdfBytes(
@@ -273,10 +333,11 @@ export async function buildVisitBundleEntries(
             })
           );
           if (!bytes) {
-            missingReports.push(`Gate Pass ${gpNo} (render failed)`);
+            missingReports.push(`Gate Pass ${gp.number} (render failed)`);
             return;
           }
-          const fileName = `${folder}reports/02_GatePass_${safeFileSegment(gpNo)}.pdf`;
+          const dirTag = gpEntries.length > 1 ? `_${gp.dir}` : '';
+          const fileName = `${folder}reports/02_GatePass${dirTag}_${safeFileSegment(gp.number)}.pdf`;
           entries.push({ name: fileName, data: bytes, date: new Date(data.occurredAt || now) });
           includedReports.push(fileName);
         })()
@@ -286,13 +347,14 @@ export async function buildVisitBundleEntries(
     missingReports.push('Gate Pass (not yet issued)');
   }
 
-  if (eirNos.length > 0) {
-    for (const eirNo of eirNos) {
+  // 03. EIR PDFs (IN and OUT)
+  if (eirEntries.length > 0) {
+    for (const eir of eirEntries) {
       reportTasks.push(
         (async () => {
-          const data = await loadGateDocPdfData('eir', eirNo, userEmail, false);
+          const data = await loadGateDocPdfData('eir', eir.number, userEmail, false);
           if (!data) {
-            missingReports.push(`EIR ${eirNo} (data unavailable)`);
+            missingReports.push(`EIR ${eir.number} (data unavailable)`);
             return;
           }
           const bytes = await renderPdfBytes(
@@ -303,10 +365,11 @@ export async function buildVisitBundleEntries(
               })
           );
           if (!bytes) {
-            missingReports.push(`EIR ${eirNo} (render failed)`);
+            missingReports.push(`EIR ${eir.number} (render failed)`);
             return;
           }
-          const fileName = `${folder}reports/03_EIR_${safeFileSegment(eirNo)}.pdf`;
+          const dirTag = eirEntries.length > 1 ? `_${eir.dir}` : '';
+          const fileName = `${folder}reports/03_EIR${dirTag}_${safeFileSegment(eir.number)}.pdf`;
           entries.push({ name: fileName, data: bytes, date: new Date(data.occurredAt || now) });
           includedReports.push(fileName);
         })()
@@ -316,10 +379,153 @@ export async function buildVisitBundleEntries(
     missingReports.push('EIR (not yet issued)');
   }
 
+  // 04. Gate-Out Charges Statement / Consolidated Invoice (M&R, Wash, PTI, LOLO, Storage)
+  if (includeGateOutPackage) {
+    reportTasks.push(
+      (async () => {
+        const data = await loadChargesStatementPdfData(visit.id, userEmail, false);
+        if (!data) {
+          missingReports.push('Charges Statement (data unavailable)');
+          return;
+        }
+        const bytes = await renderPdfBytes(
+          React.createElement(ChargesStatementDocument, { data })
+        );
+        if (!bytes) {
+          missingReports.push('Charges Statement (render failed)');
+          return;
+        }
+        const fileName = `${folder}reports/04_Charges_Statement_${safeFileSegment(data.statementNo)}.pdf`;
+        entries.push({ name: fileName, data: bytes, date: now });
+        includedReports.push(fileName);
+      })()
+    );
+  }
+
+  let estRows: Array<{ id: string; number: string; invoice_id?: string | null }> = [];
+  if (!estRes.error && Array.isArray(estRes.data)) {
+    estRows = estRes.data as Array<{ id: string; number: string; invoice_id?: string | null }>;
+  } else if (estRes.error) {
+    const legacyEst = await supabase
+      .from('estimates')
+      .select('id, number')
+      .eq('visit_id', visit.id)
+      .order('created_at', { ascending: true });
+    if (!legacyEst.error && Array.isArray(legacyEst.data)) {
+      estRows = legacyEst.data as Array<{ id: string; number: string }>;
+    }
+  }
+  const invIdsSeen = new Set<string>();
+  for (const est of estRows) {
+    if (includeGateOutPackage) {
+      reportTasks.push(
+        (async () => {
+          const data = await loadEstimatePdfData(est.id, userEmail, false);
+          if (!data) return;
+          const bytes = await renderPdfBytes(React.createElement(EstimateDocument, { data }));
+          if (!bytes) return;
+          const fileName = `${folder}reports/05_MR_Estimate_${safeFileSegment(est.number)}.pdf`;
+          entries.push({ name: fileName, data: bytes, date: now });
+          includedReports.push(fileName);
+        })()
+      );
+      if (est.invoice_id && !invIdsSeen.has(est.invoice_id)) {
+        invIdsSeen.add(est.invoice_id);
+        const invId = est.invoice_id;
+        reportTasks.push(
+          (async () => {
+            const data = await loadInvoicePdfData(invId, userEmail, false);
+            if (!data) return;
+            const bytes = await renderPdfBytes(React.createElement(TaxInvoiceDocument, { data }));
+            if (!bytes) return;
+            const fileName = `${folder}reports/08_Tax_Invoice_${safeFileSegment(data.number)}.pdf`;
+            entries.push({ name: fileName, data: bytes, date: now });
+            includedReports.push(fileName);
+          })()
+        );
+      }
+    }
+  }
+
+  // 06. Cleaning / Washing Certificate PDFs
+  if (includeGateOutPackage) {
+    const washRows = (!washRes.error && Array.isArray(washRes.data) ? washRes.data : []) as Array<{
+      id: string;
+      certificate_no: string | null;
+      status: string;
+    }>;
+    for (const w of washRows) {
+      if (w.status !== 'done' && !w.certificate_no) continue;
+      reportTasks.push(
+        (async () => {
+          const data = await loadCleaningCertPdfData(w.id, userEmail, false);
+          if (!data) return;
+          const bytes = await renderPdfBytes(React.createElement(CleaningCertDocument, { data }));
+          if (!bytes) return;
+          const fileName = `${folder}reports/06_Cleaning_Cert_${safeFileSegment(data.certificateNo)}.pdf`;
+          entries.push({ name: fileName, data: bytes, date: now });
+          includedReports.push(fileName);
+        })()
+      );
+    }
+
+    // 07. Reefer PTI Certificate PDFs
+    const ptiRows = (!ptiRes.error && Array.isArray(ptiRes.data) ? ptiRes.data : []) as Array<{
+      id: string;
+      certificate_no: string | null;
+    }>;
+    for (const pti of ptiRows) {
+      reportTasks.push(
+        (async () => {
+          const data = await loadPtiCertPdfData(pti.id, userEmail, false);
+          if (!data) return;
+          const bytes = await renderPdfBytes(React.createElement(PtiCertDocument, { data }));
+          if (!bytes) return;
+          const fileName = `${folder}reports/07_PTI_Cert_${safeFileSegment(data.certificateNo)}.pdf`;
+          entries.push({ name: fileName, data: bytes, date: now });
+          includedReports.push(fileName);
+        })()
+      );
+    }
+
+    // 09. Stored Release Letter PDF (if any)
+    if (!rlRes.error && Array.isArray(rlRes.data)) {
+      const rlSeen = new Set<string>();
+      for (const row of rlRes.data) {
+        const l = (Array.isArray(row.letter) ? row.letter[0] : row.letter) as {
+          id?: string;
+          number?: string | null;
+          pdf_path?: string | null;
+        } | null;
+        if (!l?.pdf_path || rlSeen.has(l.pdf_path)) continue;
+        rlSeen.add(l.pdf_path);
+        const pdfPath = l.pdf_path;
+        const rlNo = l.number ?? l.id?.slice(0, 8) ?? 'RL';
+        reportTasks.push(
+          (async () => {
+            const { data: blob, error: dlErr } = await supabase.storage
+              .from('documents')
+              .download(pdfPath);
+            if (dlErr || !blob) return;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            if (bytes.byteLength === 0) return;
+            const fileName = `${folder}reports/09_Release_Letter_${safeFileSegment(rlNo)}.pdf`;
+            entries.push({ name: fileName, data: bytes, date: now });
+            includedReports.push(fileName);
+          })()
+        );
+      }
+    }
+  }
+
+  // Photos split cleanly into photos/gate-in/* and photos/gate-out/* (zero overwrites)
   const angleOrder = new Map<string, number>(
     FIXED_PHOTO_ANGLES.map((angle, idx) => [angle.code, idx + 1])
   );
   const sortedPhotos = [...photoRows].sort((a, b) => {
+    const aOut = isGateOutStage(a.stage) ? 1 : 0;
+    const bOut = isGateOutStage(b.stage) ? 1 : 0;
+    if (aOut !== bOut) return aOut - bOut;
     const aIdx = angleOrder.get(normalizePhotoAngle(a.slot_code)) ?? 99;
     const bIdx = angleOrder.get(normalizePhotoAngle(b.slot_code)) ?? 99;
     if (aIdx !== bIdx) return aIdx - bIdx;
@@ -340,7 +546,8 @@ export async function buildVisitBundleEntries(
         const angle = normalizePhotoAngle(p.slot_code);
         const pos = angleOrder.get(angle) ?? idx + 1;
         const ext = detectImageExtension(bytes, storagePath);
-        const fileName = `${folder}photos/${String(pos).padStart(2, '0')}_${safeFileSegment(angle)}.${ext}`;
+        const stageDir = isGateOutStage(p.stage) ? 'gate-out' : 'gate-in';
+        const fileName = `${folder}photos/${stageDir}/${String(pos).padStart(2, '0')}_${safeFileSegment(angle)}.${ext}`;
         return {
           entry: {
             name: fileName,
@@ -349,6 +556,7 @@ export async function buildVisitBundleEntries(
           } satisfies ZipEntryInput,
           meta: {
             file: fileName,
+            stage: isGateOutStage(p.stage) ? 'GATE_OUT' : 'GATE_IN',
             slot_code: p.slot_code,
             sha256: p.sha256,
           },
@@ -361,10 +569,14 @@ export async function buildVisitBundleEntries(
 
   await Promise.all(reportTasks);
 
+  let gateInCount = 0;
+  let gateOutCount = 0;
   for (const item of photoResults) {
     if (!item) continue;
     entries.push(item.entry);
     includedPhotos.push(item.meta);
+    if (item.meta.stage === 'GATE_OUT') gateOutCount += 1;
+    else gateInCount += 1;
   }
 
   entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -375,6 +587,7 @@ export async function buildVisitBundleEntries(
     visit_id: visit.id,
     status: visit.status,
     grade: visit.grade,
+    is_gated_out: isGatedOut,
     gate_in_ist: visit.in_at ? formatIstDateTime(visit.in_at) : null,
     gate_out_ist: visit.out_at ? formatIstDateTime(visit.out_at) : null,
     generated_at_ist: formatIstDateTime(now.toISOString()),
@@ -382,6 +595,8 @@ export async function buildVisitBundleEntries(
     reports_included: includedReports,
     reports_missing: missingReports,
     photos_count: includedPhotos.length,
+    gate_in_photos_count: gateInCount,
+    gate_out_photos_count: gateOutCount,
     photos: includedPhotos,
   };
 

@@ -42,6 +42,7 @@ import {
   type SelectedYardSlot,
 } from '@/components/gate/mini-yard-slot-picker';
 import { YardBlockPicker } from '@/components/gate/yard-block-picker';
+import { SurveyorGateOutFlow } from '@/components/surveyor/surveyor-gate-out-flow';
 import { useDepotSession, useSyncStatus } from '@/components/providers';
 import { SyncStatusPill } from '@/components/sync-status-pill';
 import { StatusChip } from '@/components/ui/status-chip';
@@ -2107,12 +2108,22 @@ export default function SurveyorPwaPage() {
           </div>
         )}
 
-        {/* GATE-OUT SURVEY / RE-INSPECTION */}
-        {(screen === 'gate-out' || screen === 'reinspect') && (
+        {/* FULL 6-STEP GATE-OUT FLOW (RO -> FIFO -> Checks -> 8 Photos -> 8-Angle Compare -> Release/Send to Desk) */}
+        {screen === 'gate-out' && (
+          <SurveyorGateOutFlow
+            depotId={activeDepotId}
+            gateName={gateName}
+            laneName={laneName}
+            displayName={displayName}
+            onToast={showToast}
+            onDoneHome={() => setScreen('home')}
+          />
+        )}
+
+        {/* REPAIR RE-INSPECTION */}
+        {screen === 'reinspect' && (
           <div className="space-y-3 rounded-2xl border border-[#E2DBD0] bg-white p-4 text-xs">
-            <div className="text-sm font-bold">
-              {screen === 'gate-out' ? 'Gate-Out Survey' : 'Repair Re-inspection'}
-            </div>
+            <div className="text-sm font-bold">Repair Re-inspection</div>
             <select
               value={selectedStockVisitId}
               onChange={(e) => setSelectedStockVisitId(e.target.value)}
@@ -2152,9 +2163,7 @@ export default function SurveyorPwaPage() {
             <button
               type="button"
               disabled={submitting || !selectedStockVisitId}
-              onClick={() =>
-                void handleSubmitSecondarySurvey(screen === 'gate-out' ? 'gate_out' : 'reinspection')
-              }
+              onClick={() => void handleSubmitSecondarySurvey('reinspection')}
               className="h-12 w-full rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
             >
               {submitting ? 'Submitting…' : t.saveSurvey}
@@ -2693,7 +2702,7 @@ export default function SurveyorPwaPage() {
                   onClick={() => setDrawerOpen(false)}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
                 >
-                  <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (5-Step)
+                  <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (6-Step)
                 </Link>
                 <Link
                   href="/map"

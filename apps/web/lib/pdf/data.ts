@@ -3,6 +3,7 @@
 
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 import { storageDaysIst } from '@/lib/domain/dates';
+import { computeLineGstPaise, formatInrFromPaise } from '@/lib/domain/money';
 import type {
   ChargesStatementPdfData,
   CleaningCertPdfData,
@@ -389,7 +390,7 @@ export async function loadChargesStatementPdfData(
   if (error || !visit) return null;
 
   const header = await loadDepotHeader(visit.depot_id as string, userEmail);
-  const [chargesRes, docRes] = await Promise.all([
+  const [chargesRes, docRes, estRes] = await Promise.all([
     supabase.from('v_visit_charges').select('*').eq('visit_id', visitId),
     supabase
       .from('documents')
@@ -399,6 +400,12 @@ export async function loadChargesStatementPdfData(
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle(),
+    supabase
+      .from('estimates')
+      .select('id, number, status, price_step, quoted_paise, final_paise, approved_paise, total_paise, price_locked, party:parties(name, gstin)')
+      .eq('visit_id', visitId)
+      .in('status', ['approved', 'partially_approved'])
+      .order('created_at', { ascending: true }),
   ]);
 
   const container = (visit.container ?? null) as {
@@ -406,6 +413,69 @@ export async function loadChargesStatementPdfData(
     iso_code?: string | null;
     owner?: { name?: string } | null;
   } | null;
+
+  const baseLines: ChargesStatementPdfData['lines'] = (chargesRes.data ?? []).map((r) => ({
+    chargeCode: String(r.charge_code ?? '—'),
+    tariffName: (r.tariff_name as string | null) ?? null,
+    qty: Number(r.qty ?? 1),
+    unit: String(r.unit ?? 'per_box'),
+    ratePaise: Number(r.rate_paise ?? 0),
+    taxablePaise: Number(r.taxable_paise ?? 0),
+    sac: String(r.sac ?? '996719'),
+    gstPct: Number(r.gst_pct ?? 18),
+    cgstPaise: Number(r.cgst_paise ?? 0),
+    sgstPaise: Number(r.sgst_paise ?? 0),
+    igstPaise: Number(r.igst_paise ?? 0),
+    gstPaise: Number(r.gst_paise ?? 0),
+    totalPaise: Number(r.total_paise ?? 0),
+    billTo: String(r.bill_to ?? 'party'),
+    billToName: (r.bill_to_name as string | null) ?? null,
+    billToGstin: (r.bill_to_gstin as string | null) ?? null,
+  }));
+
+  // Include approved / invoiced M&R estimates (at locked final_paise) when not already present in v_visit_charges
+  // so Gate-Out Charges Statement always reflects M&R work done on the container without double-billing.
+  if (!estRes.error && Array.isArray(estRes.data)) {
+    const existingMnrRefs = new Set(
+      (chargesRes.data ?? [])
+        .filter((r) => String(r.charge_code ?? '').toUpperCase().includes('MNR'))
+        .map((r) => String(r.reason ?? '').toUpperCase())
+        .filter(Boolean)
+    );
+    const hasAnyMnr = existingMnrRefs.size > 0;
+    for (const rawEst of estRes.data) {
+      const estNo = String(rawEst.number ?? '');
+      if (existingMnrRefs.has(estNo.toUpperCase())) continue;
+      // Avoid duplicating legacy unlocked repair.done MNR charges
+      if (hasAnyMnr && !rawEst.price_locked) continue;
+      const finalAmt = Number(rawEst.final_paise ?? rawEst.approved_paise ?? rawEst.total_paise ?? 0);
+      if (finalAmt <= 0) continue;
+      const quotedAmt = Number(rawEst.quoted_paise ?? rawEst.total_paise ?? finalAmt);
+      const gst = computeLineGstPaise(BigInt(finalAmt), 18, true);
+      const partyObj = (Array.isArray(rawEst.party) ? rawEst.party[0] : rawEst.party) as {
+        name?: string;
+        gstin?: string | null;
+      } | null;
+      baseLines.push({
+        chargeCode: `M&R (${estNo})`,
+        tariffName: `Agreed final price (quoted ${formatInrFromPaise(quotedAmt, { showDecimals: false })})`,
+        qty: 1,
+        unit: 'job',
+        ratePaise: finalAmt,
+        taxablePaise: finalAmt,
+        sac: '998714',
+        gstPct: 18,
+        cgstPaise: Number(gst.cgstPaise),
+        sgstPaise: Number(gst.sgstPaise),
+        igstPaise: Number(gst.igstPaise),
+        gstPaise: Number(gst.gstPaise),
+        totalPaise: Number(gst.totalPaise),
+        billTo: 'line',
+        billToName: partyObj?.name ?? container?.owner?.name ?? 'Line',
+        billToGstin: partyObj?.gstin ?? null,
+      });
+    }
+  }
 
   return {
     header,
@@ -417,24 +487,7 @@ export async function loadChargesStatementPdfData(
     outAt: (visit.out_at as string | null) ?? null,
     dwellDays: visit.in_at ? storageDaysIst(visit.in_at as string, (visit.out_at as string | null) ?? new Date()) : null,
     reprint,
-    lines: (chargesRes.data ?? []).map((r) => ({
-      chargeCode: String(r.charge_code ?? '—'),
-      tariffName: (r.tariff_name as string | null) ?? null,
-      qty: Number(r.qty ?? 1),
-      unit: String(r.unit ?? 'per_box'),
-      ratePaise: Number(r.rate_paise ?? 0),
-      taxablePaise: Number(r.taxable_paise ?? 0),
-      sac: String(r.sac ?? '996719'),
-      gstPct: Number(r.gst_pct ?? 18),
-      cgstPaise: Number(r.cgst_paise ?? 0),
-      sgstPaise: Number(r.sgst_paise ?? 0),
-      igstPaise: Number(r.igst_paise ?? 0),
-      gstPaise: Number(r.gst_paise ?? 0),
-      totalPaise: Number(r.total_paise ?? 0),
-      billTo: String(r.bill_to ?? 'party'),
-      billToName: (r.bill_to_name as string | null) ?? null,
-      billToGstin: (r.bill_to_gstin as string | null) ?? null,
-    })),
+    lines: baseLines,
   };
 }
 

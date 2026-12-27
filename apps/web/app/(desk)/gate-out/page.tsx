@@ -17,8 +17,14 @@ import {
   Printer,
   QrCode,
   Search,
-  SlidersHorizontal,
 } from 'lucide-react';
+import { LiveCameraModal } from '@/components/gate/camera-photo-studio';
+import {
+  GateOutEightAngleCompare,
+  GateOutPhotoCaptureGrid,
+  pickGateInAndOutPhotos,
+  type LocalGateOutPhoto,
+} from '@/components/gate/gate-out-photo-steps';
 import { useDepotSession } from '@/components/providers';
 import { ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { LocationChip } from '@/components/ui/location-chip';
@@ -28,6 +34,7 @@ import {
   useContainerDetail,
   useDailyStock,
   useGateMasters,
+  useGateOutPhotoCounts,
   useLeasingAuthorities,
   usePreAdvices,
   useReleaseOrders,
@@ -43,15 +50,24 @@ import {
   formatInrFromPaise,
   roundDivBigInt,
 } from '@/lib/domain/money';
-import { FIXED_PHOTO_ANGLES, normalizePhotoAngle } from '@/lib/domain/photo-angles';
-import { drain, getSyncDb, syncSend, type OutboxRow } from '@/lib/sync';
+import { FIXED_PHOTO_ANGLES } from '@/lib/domain/photo-angles';
+import {
+  captureAndStorePhoto,
+  drain,
+  drainPhotoUploads,
+  getSyncDb,
+  syncSend,
+  waitForSurveyPhotosSynced,
+  type OutboxRow,
+} from '@/lib/sync';
 
 const STEP_LABELS = [
   '1. Release Order',
   '2. Pick Container (FIFO)',
   '3. Checks & Slot',
-  '4. 8-Angle Compare',
-  '5. Release & Invoice',
+  '4. Gate-Out Photos (8)',
+  '5. 8-Angle Compare',
+  '6. Release & Invoice',
 ] as const;
 
 async function waitForOutboxResult(id: string, timeoutMs = 15_000): Promise<OutboxRow | null> {
@@ -102,15 +118,33 @@ interface ReleasedSummary {
 function GateOutContent() {
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
-  const { activeDepotId } = useDepotSession();
+  const { activeDepotId, userEmail } = useDepotSession();
   const roQuery = useReleaseOrders(activeDepotId);
   const paQuery = usePreAdvices(activeDepotId);
   const authQuery = useLeasingAuthorities(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
   const slotsQuery = useSlotStack(activeDepotId);
   const mastersQuery = useGateMasters(activeDepotId);
+  const outCountsQuery = useGateOutPhotoCounts(activeDepotId);
   const appliedPaRef = useRef<string | null>(null);
+  const createdUrlsRef = useRef<string[]>([]);
   const [bookingSlot, setBookingSlot] = useState(false);
+
+  const [outSurveyMap, setOutSurveyMap] = useState<Record<string, string>>({});
+  const [localPhotosByVisit, setLocalPhotosByVisit] = useState<
+    Record<string, Record<string, LocalGateOutPhoto>>
+  >({});
+  const [cameraTarget, setCameraTarget] = useState<{ code: string; label: string } | null>(null);
+  const [guidedQueue, setGuidedQueue] = useState<Array<{ code: string; label: string }>>([]);
+  const [guidedTotal, setGuidedTotal] = useState(0);
+  const [syncingPhotos, setSyncingPhotos] = useState(false);
+
+  useEffect(() => {
+    const urls = createdUrlsRef.current;
+    return () => {
+      for (const u of urls) URL.revokeObjectURL(u);
+    };
+  }, []);
 
   const [step, setStep] = useState(1);
   const [roLineId, setRoLineId] = useState('');
@@ -123,7 +157,6 @@ function GateOutContent() {
   const [transporterId, setTransporterId] = useState('');
   const [sealNo, setSealNo] = useState('');
   const [appointmentSlot, setAppointmentSlot] = useState<string>(APPOINTMENT_SLOTS[2]);
-  const [compareSwipePct, setCompareSwipePct] = useState(50);
   const [searchQuery, setSearchQuery] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'ready' | 'ro' | 'other'>('all');
   const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; label: string } | null>(null);
@@ -378,12 +411,133 @@ function GateOutContent() {
     }
   }
 
-  // Load real signed Gate-In photos for Step 4 (8-Angle Compare)
+  // Load real signed Gate-In & Gate-Out photos for Step 4 & Step 5
   const containerDetailQuery = useContainerDetail(
     activeDepotId,
     selectedBox?.container_no ?? ''
   );
-  const realPhotos = containerDetailQuery.data?.photos ?? [];
+  const realPhotos = useMemo(
+    () => containerDetailQuery.data?.photos ?? [],
+    [containerDetailQuery.data?.photos]
+  );
+  const outCounts = useMemo(() => outCountsQuery.data ?? {}, [outCountsQuery.data]);
+  const localOutPhotos = useMemo(
+    () => (visitId ? (localPhotosByVisit[visitId] ?? {}) : {}),
+    [localPhotosByVisit, visitId]
+  );
+  const activeOutSurveyId = visitId ? (outSurveyMap[visitId] ?? '') : '';
+
+  function getOrCreateOutSurveyId(targetVisitId: string): string {
+    const existing = outSurveyMap[targetVisitId];
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    setOutSurveyMap((prev) => ({ ...prev, [targetVisitId]: id }));
+    return id;
+  }
+
+  async function refreshGateOutPhotos() {
+    if (!activeDepotId) return;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', activeDepotId] }),
+      queryClient.invalidateQueries({ queryKey: ['container-detail', activeDepotId] }),
+    ]);
+  }
+
+  async function handleStoreOutPhoto(
+    angle: { code: string; label: string },
+    blob: Blob,
+    source: 'desk_webcam' | 'phone' | 'file'
+  ) {
+    if (!activeDepotId || !selectedBox) return;
+    const srvId = getOrCreateOutSurveyId(selectedBox.visit_id);
+    try {
+      const res = await captureAndStorePhoto({
+        file: blob,
+        depotId: activeDepotId,
+        deviceId: null,
+        surveyId: srvId,
+        visitId: selectedBox.visit_id,
+        slotCode: angle.code,
+        slotLabel: `OUT · ${angle.label}`,
+        containerNo: selectedBox.container_no,
+        gateLabel: 'Gate 2 (Out)',
+        userName: userEmail?.split('@')[0] ?? 'Desk',
+        stage: 'GATE_OUT',
+        takenPlace: selectedBox.slot_code
+          ? `${selectedBox.slot_code}-${selectedBox.tier ?? 1}`
+          : 'Gate Out',
+        source,
+        holdUntilSubmit: false,
+      });
+      const url = URL.createObjectURL(res.thumb);
+      createdUrlsRef.current.push(url);
+      setLocalPhotosByVisit((prev) => ({
+        ...prev,
+        [selectedBox.visit_id]: {
+          ...(prev[selectedBox.visit_id] ?? {}),
+          [angle.code]: {
+            photoId: res.photoId,
+            slotCode: angle.code,
+            slotLabel: angle.label,
+            url,
+            bytes: res.bytes,
+          },
+        },
+      }));
+      setNoteMsg(`${angle.label} captured (${Math.round(res.bytes / 1024)} KB) — syncing live.`);
+      void drainPhotoUploads().then(() => {
+        void drain();
+        setTimeout(() => void refreshGateOutPhotos(), 1500);
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save Gate-Out photo.');
+    }
+  }
+
+  function startGuidedOutCapture() {
+    if (!selectedBox) return;
+    const pairs = pickGateInAndOutPhotos(realPhotos, localOutPhotos);
+    const missing = pairs.filter((p) => !p.outUrl).map((p) => ({ code: p.code, label: p.label }));
+    const queue =
+      missing.length > 0 ? missing : FIXED_PHOTO_ANGLES.map((a) => ({ code: a.code, label: a.label }));
+    const first = queue[0];
+    if (!first) return;
+    setGuidedTotal(queue.length);
+    setGuidedQueue(queue.slice(1));
+    setCameraTarget(first);
+  }
+
+  function advanceGuidedOut() {
+    const next = guidedQueue[0];
+    if (next) {
+      setGuidedQueue((q) => q.slice(1));
+      setCameraTarget(next);
+    } else {
+      setCameraTarget(null);
+      setGuidedTotal(0);
+    }
+  }
+
+  async function handleSyncOutPhotos() {
+    if (!selectedBox) return;
+    setSyncingPhotos(true);
+    try {
+      if (activeOutSurveyId) {
+        const res = await waitForSurveyPhotosSynced(activeOutSurveyId, { timeoutMs: 25_000 });
+        setNoteMsg(
+          res.failed > 0
+            ? `${res.failed} Gate-Out photo(s) still queued — will retry automatically.`
+            : `${res.uploaded}/${res.total} Gate-Out photos synced to Supabase.`
+        );
+      } else {
+        await drainPhotoUploads();
+        await drain();
+      }
+      await refreshGateOutPhotos();
+    } finally {
+      setSyncingPhotos(false);
+    }
+  }
 
   const transporters = (mastersQuery.data?.parties ?? []).filter((p) => p.kind === 'transporter');
   const billingParties = (mastersQuery.data?.parties ?? []).filter((p) => p.kind !== 'transporter');
@@ -541,6 +695,10 @@ function GateOutContent() {
 
     setSubmitting(true);
     try {
+      // Flush any locally captured Gate-Out photos before completing release so the archive ZIP has all 8/8.
+      if (activeOutSurveyId) {
+        await waitForSurveyPhotosSynced(activeOutSurveyId, { timeoutMs: 20_000 });
+      }
       const outCmdId = await syncSend(
         'gate.out_complete',
         {
@@ -754,7 +912,7 @@ function GateOutContent() {
             <ZipDownloadButton
               url={`/api/docs/container-bundle/${encodeURIComponent(released.visitId)}`}
               fallbackFilename={`${released.containerNo}_reports_and_photos.zip`}
-              label="Download All ZIP (3 PDFs + Photos)"
+              label="Download Complete ZIP (All PDFs + Invoice + In/Out Photos)"
               onError={(msg) => setErrorMsg(msg)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#0A1628] hover:border-[#E88B2A] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             />
@@ -1146,6 +1304,11 @@ function GateOutContent() {
                                     Matches RO
                                   </span>
                                 )}
+                                {(outCounts[c.visit_id] ?? 0) > 0 && (
+                                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                    {outCounts[c.visit_id]}/8 Out photos
+                                  </span>
+                                )}
                               </div>
                               <div className="mt-1 text-slate-500">
                                 {c.owner_name ?? '—'} · {c.size_ft ?? 20}&apos; · Gate-In{' '}
@@ -1368,104 +1531,32 @@ function GateOutContent() {
                       onClick={() => setStep(4)}
                       className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
                     >
-                      Compare 8 Angles →
+                      Gate-Out Photos (8) →
                     </button>
                   </div>
                 </>
               )}
 
-              {/* STEP 4 — 8-Angle Compare (Real Signed Supabase Photos) */}
+              {/* STEP 4 — Click All 8 Gate-Out Photos */}
               {step === 4 && (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-base font-semibold">
-                      4. Compare All 8 Angles (Gate-In vs Gate-Out)
+                      4. Gate-Out Photos (8 Angles)
                     </h2>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <SlidersHorizontal className="h-3.5 w-3.5 text-[#E88B2A]" />
-                      <span>Swipe compare:</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={compareSwipePct}
-                        onChange={(e) => setCompareSwipePct(Number(e.target.value))}
-                        className="w-28 accent-[#E88B2A]"
-                        aria-label="Swipe between Gate-In and Gate-Out photos"
-                      />
-                      <span className="font-mono-code tabular-nums">{compareSwipePct}% Out</span>
-                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Photos captured on the Surveyor app appear here automatically via live sync
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    {FIXED_PHOTO_ANGLES.map((ang) => {
-                      const inMatch = realPhotos.find(
-                        (p) =>
-                          normalizePhotoAngle(String(p.slot_code)) === ang.code &&
-                          String(p.stage ?? '').toUpperCase() !== 'OUT'
-                      ) ?? realPhotos.find((p) => normalizePhotoAngle(String(p.slot_code)) === ang.code);
-                      const outMatch = realPhotos.find(
-                        (p) =>
-                          normalizePhotoAngle(String(p.slot_code)) === ang.code &&
-                          String(p.stage ?? '').toUpperCase() === 'OUT'
-                      );
-                      const previewUrl = outMatch?.signed_url ?? inMatch?.signed_url ?? null;
-                      return (
-                        <div
-                          key={ang.code}
-                          className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700"
-                        >
-                          <button
-                            type="button"
-                            disabled={!previewUrl}
-                            onClick={() =>
-                              previewUrl && setLightboxPhoto({ url: previewUrl, label: ang.label })
-                            }
-                            className="relative flex h-28 w-full items-center justify-center overflow-hidden bg-slate-100 text-left disabled:cursor-default dark:bg-slate-800"
-                          >
-                            {inMatch?.signed_url ? (
-                              <>
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={inMatch.signed_url}
-                                  alt={`In ${ang.label}`}
-                                  className="absolute inset-0 h-full w-full object-cover"
-                                />
-                                {outMatch?.signed_url && (
-                                  <div
-                                    className="absolute inset-0 overflow-hidden border-r-2 border-[#E88B2A]"
-                                    style={{ width: `${compareSwipePct}%` }}
-                                  >
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img
-                                      src={outMatch.signed_url}
-                                      alt={`Out ${ang.label}`}
-                                      className="h-full w-full object-cover"
-                                    />
-                                  </div>
-                                )}
-                              </>
-                            ) : (
-                              <span className="px-2 text-center text-[10px] text-slate-400">
-                                Not captured
-                              </span>
-                            )}
-                          </button>
-                          <div className="flex justify-between bg-slate-50 p-1.5 text-[10px] dark:bg-slate-800">
-                            <span className="truncate font-semibold">{ang.code}</span>
-                            <span
-                              className={
-                                inMatch?.signed_url
-                                  ? 'font-semibold text-emerald-600'
-                                  : 'text-slate-400'
-                              }
-                            >
-                              {outMatch?.signed_url ? 'In + Out' : inMatch?.signed_url ? 'On file' : 'Pending'}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <GateOutPhotoCaptureGrid
+                    remotePhotos={realPhotos}
+                    localOutPhotos={localOutPhotos}
+                    syncing={syncingPhotos}
+                    onStartGuided={startGuidedOutCapture}
+                    onOpenCamera={(ang) => setCameraTarget(ang)}
+                    onPickFile={(ang, file) => void handleStoreOutPhoto(ang, file, 'file')}
+                    onSyncNow={() => void handleSyncOutPhotos()}
+                  />
                   <div className="flex justify-between pt-2">
                     <button
                       type="button"
@@ -1479,17 +1570,49 @@ function GateOutContent() {
                       onClick={() => setStep(5)}
                       className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
                     >
+                      Compare 8 Angles →
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* STEP 5 — 8-Angle Compare (Real Signed Gate-In vs Gate-Out Photos) */}
+              {step === 5 && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-semibold">
+                      5. Compare All 8 Angles (Gate-In vs Gate-Out)
+                    </h2>
+                  </div>
+                  <GateOutEightAngleCompare
+                    remotePhotos={realPhotos}
+                    localOutPhotos={localOutPhotos}
+                    onLightbox={setLightboxPhoto}
+                  />
+                  <div className="flex justify-between pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setStep(4)}
+                      className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
+                    >
+                      ← Back to Photos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStep(6)}
+                      className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
+                    >
                       Review Charges &amp; Release →
                     </button>
                   </div>
                 </>
               )}
 
-              {/* STEP 5 — Release, LOLO Fee & Charges Invoice Preview */}
-              {step === 5 && (
+              {/* STEP 6 — Release, LOLO Fee & Charges Invoice Preview */}
+              {step === 6 && (
                 <>
                   <h2 className="text-base font-semibold">
-                    5. Release, LOLO Fee &amp; Container Charges Invoice
+                    6. Release, LOLO Fee &amp; Container Charges Invoice
                   </h2>
                   <p className="text-slate-600 dark:text-slate-300">
                     Releasing{' '}
@@ -1706,7 +1829,7 @@ function GateOutContent() {
                   <div className="flex flex-wrap justify-between gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={() => setStep(4)}
+                      onClick={() => setStep(5)}
                       className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
                     >
                       ← Back
@@ -1811,6 +1934,27 @@ function GateOutContent() {
           </aside>
         </div>
       )}
+
+      <LiveCameraModal
+        open={Boolean(cameraTarget)}
+        angleLabel={cameraTarget ? `OUT · ${cameraTarget.label}` : ''}
+        containerNo={selectedBox?.container_no ?? 'CONTAINER'}
+        guidedStepLabel={
+          guidedTotal > 0 ? `Photo ${guidedTotal - guidedQueue.length} of ${guidedTotal}` : undefined
+        }
+        onSkipAngle={guidedTotal > 0 ? advanceGuidedOut : undefined}
+        onClose={() => {
+          setCameraTarget(null);
+          setGuidedQueue([]);
+          setGuidedTotal(0);
+        }}
+        onCapturedBlob={async (blob, src) => {
+          if (!cameraTarget) return;
+          await handleStoreOutPhoto(cameraTarget, blob, src);
+          if (guidedTotal > 0) advanceGuidedOut();
+          else setCameraTarget(null);
+        }}
+      />
 
       {lightboxPhoto && (
         <div

@@ -93,6 +93,7 @@ export function patchQueryCacheFromEvent(
     case 'visit.photos_changed':
       void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['photo-archive', depotId] });
