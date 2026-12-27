@@ -144,6 +144,8 @@ export interface EstimatePdfData {
   sentAt: string | null;
   decidedAt: string | null;
   approvalRef: string | null;
+  finalTypedBy?: string | null;
+  note?: string | null;
   lines: EstimatePdfLine[];
   reprint?: boolean;
 }

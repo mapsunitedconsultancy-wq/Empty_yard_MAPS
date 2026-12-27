@@ -5,27 +5,12 @@ import Link from 'next/link';
 import { AlertCircle, Bell, Clock, Smartphone } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import { useDashboardData } from '@/lib/data';
+import { computeAttentionItems, formatEventSentence } from '@/lib/domain/attention';
 import { formatIstDateTime } from '@/lib/domain/dates';
-import { formatInrFromPaise } from '@/lib/domain/money';
-
-interface ApprovalAlertItem {
-  id: string;
-  kind: 'approval' | 'critical' | 'warning' | 'info';
-  title: string;
-  detail: string;
-  href: string;
-}
-
-function formatEventLabel(type: string): string {
-  return type
-    .replace(/\./g, ' · ')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (m) => m.toUpperCase());
-}
 
 /**
  * AI Studio-style "Alerts & Approvals" notification bell in the top header.
- * 100% backed by live Supabase dashboard snapshot (zero hardcoded demo alerts).
+ * Shares computeAttentionItems() with Dashboard "Needs Attention" so counts ALWAYS match.
  */
 export function AlertsApprovalsBell() {
   const { activeDepotId } = useDepotSession();
@@ -43,78 +28,15 @@ export function AlertsApprovalsBell() {
 
   const { pendingApprovals, alerts, feed } = useMemo(() => {
     const data = dashQuery.data;
-    const approvalsList: ApprovalAlertItem[] = [];
-    const alertsList: ApprovalAlertItem[] = [];
-    if (!data) return { pendingApprovals: approvalsList, alerts: alertsList, feed: [] };
-
-    for (const est of data.estimatesAwaiting) {
-      approvalsList.push({
-        id: `est-${est.id}`,
-        kind: 'approval',
-        title: `M&R Estimate ${est.number} awaiting approval`,
-        detail: `${formatInrFromPaise(est.total_paise ?? 0)} · Open M&R price panel`,
-        href: '/mr',
-      });
-    }
-
-    for (const pti of data.failedPti) {
-      alertsList.push({
-        id: `pti-${pti.id}`,
-        kind: 'critical',
-        title: 'Reefer PTI failure',
-        detail: pti.alarms || 'Check reefer compressor / alarms',
-        href: '/pti',
-      });
-    }
-
-    const overduePhotos = data.pendingPhotos.filter((p) => p.is_overdue);
-    if (overduePhotos.length > 0) {
-      alertsList.push({
-        id: 'photos-overdue',
-        kind: 'critical',
-        title: `${overduePhotos.length} Quick Survey photo(s) overdue`,
-        detail: 'Pending yard photos past due time',
-        href: '/stock?photo=pending',
-      });
-    } else if (data.pendingPhotos.length > 0) {
-      alertsList.push({
-        id: 'photos-pending',
-        kind: 'warning',
-        title: `${data.pendingPhotos.length} Quick Survey photo(s) pending`,
-        detail: 'Click to upload remaining angles',
-        href: '/stock?photo=pending',
-      });
-    }
-
-    if (data.gateQueue.length > 0) {
-      alertsList.push({
-        id: 'gate-queue',
-        kind: data.gateQueue.length >= 4 ? 'warning' : 'info',
-        title: `${data.gateQueue.length} truck(s) waiting at gate`,
-        detail: `${data.gateQueue[0]?.container_no ?? 'Container'} waiting ${data.gateQueue[0]?.wait_minutes ?? 0} min`,
-        href: '/pre-advice',
-      });
-    }
-
-    const longStay = data.stock.filter((r) => r.dwell_days_ist >= 60);
-    if (longStay.length > 0) {
-      alertsList.push({
-        id: 'long-stay',
-        kind: 'warning',
-        title: `${longStay.length} long-stay container(s) (60+ days)`,
-        detail: `${longStay[0]?.container_no ?? '—'} at ${longStay[0]?.dwell_days_ist ?? 0} days`,
-        href: `/containers/${encodeURIComponent(longStay[0]?.container_no ?? '')}`,
-      });
-    }
-
+    if (!data) return { pendingApprovals: [], alerts: [], feed: [] };
+    const all = computeAttentionItems(data);
     return {
-      pendingApprovals: approvalsList,
-      alerts: alertsList,
+      pendingApprovals: all.filter((a) => a.id === 'att-est'),
+      alerts: all.filter((a) => a.id !== 'att-est'),
       feed: data.events.slice(0, 6),
     };
   }, [dashQuery.data]);
 
-  const totalBadge = pendingApprovals.length + alerts.filter((a) => a.kind === 'critical').length;
   const totalOpen = pendingApprovals.length + alerts.length;
 
   return (
@@ -127,10 +49,10 @@ export function AlertsApprovalsBell() {
         className="relative rounded-lg border border-[#E2DBD0] p-2 text-slate-600 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
       >
         <Bell className="h-4 w-4" />
-        {(totalBadge > 0 || alerts.length > 0) && (
+        {(totalOpen > 0) && (
           <span
             className={`absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold ${
-              alerts.some((a) => a.kind === 'critical')
+              alerts.some((a) => a.severity === 'critical')
                 ? 'bg-red-600 text-white'
                 : 'bg-[#E88B2A] text-[#0A1628]'
             }`}
@@ -180,14 +102,14 @@ export function AlertsApprovalsBell() {
                     href={al.href}
                     onClick={() => setOpen(false)}
                     className={`flex items-start gap-2 rounded-lg border p-2 text-left text-[11px] transition-colors hover:border-[#E88B2A] ${
-                      al.kind === 'critical'
+                      al.severity === 'critical'
                         ? 'border-red-200 bg-red-50/70 dark:border-red-900 dark:bg-red-950/30'
                         : 'border-slate-100 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-800/40'
                     }`}
                   >
-                    {al.kind === 'critical' ? (
+                    {al.severity === 'critical' ? (
                       <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
-                    ) : al.kind === 'warning' ? (
+                    ) : al.severity === 'warning' ? (
                       <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
                     ) : (
                       <Smartphone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
@@ -226,13 +148,8 @@ export function AlertsApprovalsBell() {
                     const content = (
                       <>
                         <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {formatEventLabel(ev.type)}
+                          {formatEventSentence(ev)}
                         </div>
-                        {ev.container_no && (
-                          <div className="font-mono-code mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                            {ev.container_no}
-                          </div>
-                        )}
                         <div className="mt-0.5 text-[10px] text-slate-400">
                           {formatIstDateTime(ev.occurred_at)} IST
                         </div>

@@ -9,7 +9,10 @@ import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useDailyStock, useGateMasters, useReleaseOrders } from '@/lib/data';
+import { isEndingSoon, istDateKey } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
+import { formatLineDisplayName, formatRoSizeTypeLabel } from '@/lib/domain/lines';
+import { formatIstDdMmYyyy } from '@/lib/domain/release-letter';
 import { syncSend } from '@/lib/sync';
 
 function ReleaseOrdersInner() {
@@ -162,7 +165,7 @@ function ReleaseOrdersInner() {
           <input value={bookingNo} onChange={(e) => setBookingNo(e.target.value)} placeholder="Booking no" className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] px-3 text-xs dark:border-slate-700 dark:bg-slate-800" />
           <select required value={lineId} onChange={(e) => setLineId(e.target.value)} className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800">
             <option value="">Shipping line</option>
-            {lines.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            {lines.map((l) => <option key={l.id} value={l.id}>{formatLineDisplayName(l)}</option>)}
           </select>
           <select value={exporterId} onChange={(e) => setExporterId(e.target.value)} className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800">
             <option value="">Exporter / CHA (optional)</option>
@@ -204,7 +207,7 @@ function ReleaseOrdersInner() {
                   .filter((l) => l.issued < l.qty)
                   .map((l) => (
                     <option key={l.id} value={l.id}>
-                      {r.number} · {l.size_type}&apos; Grade {l.grade} ({l.issued}/{l.qty})
+                      {r.number} · {formatRoSizeTypeLabel(l.size_type)} Grade {l.grade} ({l.issued}/{l.qty})
                     </option>
                   ))
               )}
@@ -248,13 +251,17 @@ function ReleaseOrdersInner() {
                   const total = ro.lines.reduce((s, l) => s + l.qty, 0);
                   const issued = ro.lines.reduce((s, l) => s + l.issued, 0);
                   const pct = total > 0 ? Math.round((issued / total) * 100) : 0;
+                  const validFmt = formatIstDdMmYyyy(ro.valid_till) || ro.valid_till;
+                  const endingSoon =
+                    (ro.status === 'open' || ro.status === 'partial') &&
+                    isEndingSoon(ro.valid_till, istDateKey(new Date()), 3);
                   return (
                     <tr key={ro.id}>
                       <td className="px-3 py-2">
                         <div className="font-mono-code font-semibold">{ro.number}</div>
                         <div className="font-mono-code text-[11px] text-slate-500">{ro.booking_no || '—'}</div>
                       </td>
-                      <td className="px-3 py-2">{ro.line?.short_name ?? ro.line?.name ?? '—'}</td>
+                      <td className="px-3 py-2">{formatLineDisplayName(ro.line)}</td>
                       <td className="px-3 py-2">
                         <div className="font-mono-code text-[11px]">
                           {issued} / {total} out ({pct}%)
@@ -263,7 +270,16 @@ function ReleaseOrdersInner() {
                           <div className="h-full bg-[#2C7A72]" style={{ width: `${pct}%` }} />
                         </div>
                       </td>
-                      <td className="font-mono-code px-3 py-2">{ro.valid_till}</td>
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono-code">{validFmt}</span>
+                          {endingSoon && (
+                            <span className="whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                              Ends {validFmt}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="px-3 py-2"><StatusChip status={ro.status} /></td>
                       <td className="px-3 py-2 text-right">
                         {ro.status !== 'completed' && ro.status !== 'cancelled' && (

@@ -21,15 +21,19 @@ import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/ente
 import { useDailyStock, useMrData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
+import { formatLineDisplayName } from '@/lib/domain/lines';
 import { formatInrFromPaise } from '@/lib/domain/money';
 import {
+  DAMAGE_CODE_LABELS,
   formatRupeesWhole,
   getFinalPaise,
   getMrPriceStep,
   getQuotedPaise,
   isMrPriceLocked,
+  parseRupeesInputToPaise,
+  REPAIR_METHOD_LABELS,
 } from '@/lib/domain/mr-price';
-import { drain, syncSend } from '@/lib/sync';
+import { drain, getSyncDb, syncSend } from '@/lib/sync';
 
 interface DraftLine {
   locCode: string;
@@ -51,10 +55,9 @@ const EMPTY_LINE: DraftLine = {
 
 const PRICE_STAGE_FILTERS = [
   { key: 'all', label: 'All' },
-  { key: 'quoted', label: '1 · Quoted' },
-  { key: 'line_price', label: '2 · Line price' },
-  { key: 'approved', label: '3 · Approved' },
-  { key: 'invoiced', label: '4 · Invoiced' },
+  { key: 'waiting', label: 'Waiting for line' },
+  { key: 'approved', label: 'Approved' },
+  { key: 'invoiced', label: 'Invoiced' },
   { key: 'rejected', label: 'Rejected' },
 ] as const;
 
@@ -79,9 +82,17 @@ export default function MrEstimatesPage() {
   const [showDrawer, setShowDrawer] = useState(false);
   const [selectedEstId, setSelectedEstId] = useState<string | null>(null);
   const [visitId, setVisitId] = useState('');
+  const [boxSearch, setBoxSearch] = useState('');
+  const [finalPriceRupees, setFinalPriceRupees] = useState('');
+  const [estPayer, setEstPayer] = useState<'line' | 'party' | 'lessor' | 'lessee'>('line');
+  const [estNote, setEstNote] = useState('');
+  const [estPhotoFile, setEstPhotoFile] = useState<File | null>(null);
+  const [showIiclLines, setShowIiclLines] = useState(false);
   const [lines, setLines] = useState<DraftLine[]>([{ ...EMPTY_LINE }]);
   const [stageFilter, setStageFilter] = useState<PriceStageFilter>('all');
   const [search, setSearch] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const estimates = useMemo(() => mrQuery.data?.estimates ?? [], [mrQuery.data]);
@@ -89,6 +100,31 @@ export default function MrEstimatesPage() {
   const allEstimateLines = useMemo(() => mrQuery.data?.lines ?? [], [mrQuery.data]);
   const allPriceHistory = useMemo(() => mrQuery.data?.priceHistory ?? [], [mrQuery.data]);
   const stock = useMemo(() => stockQuery.data ?? [], [stockQuery.data]);
+
+  const damageOptions = useMemo(() => {
+    const dbRows = mrQuery.data?.damageCodes ?? [];
+    if (dbRows.length > 0) return dbRows;
+    return Object.entries(DAMAGE_CODE_LABELS)
+      .slice(0, 8)
+      .map(([code, name]) => ({ code, name }));
+  }, [mrQuery.data?.damageCodes]);
+
+  const repairOptions = useMemo(() => {
+    const dbRows = mrQuery.data?.repairMethods ?? [];
+    if (dbRows.length > 0) return dbRows;
+    return Object.entries(REPAIR_METHOD_LABELS).map(([code, name]) => ({ code, name }));
+  }, [mrQuery.data?.repairMethods]);
+
+  const filteredStockOptions = useMemo(() => {
+    const q = boxSearch.trim().toUpperCase().replace(/\s+/g, '');
+    if (!q) return stock;
+    return stock.filter(
+      (b) =>
+        b.container_no.toUpperCase().includes(q) ||
+        (b.owner_name ?? '').toUpperCase().includes(q) ||
+        (b.slot_code ?? '').toUpperCase().includes(q)
+    );
+  }, [stock, boxSearch]);
 
   const stockByVisit = useMemo(() => {
     const map = new Map<string, (typeof stock)[number]>();
@@ -139,15 +175,15 @@ export default function MrEstimatesPage() {
   const stageCounts = useMemo(() => {
     const counts: Record<string, number> = {
       all: estimates.length,
-      quoted: 0,
-      line_price: 0,
+      waiting: 0,
       approved: 0,
       invoiced: 0,
       rejected: 0,
     };
     for (const est of estimates) {
       const step = getMrPriceStep(est);
-      counts[step] = (counts[step] ?? 0) + 1;
+      if (step === 'quoted' || step === 'line_price') counts.waiting = (counts.waiting ?? 0) + 1;
+      else counts[step] = (counts[step] ?? 0) + 1;
     }
     return counts;
   }, [estimates]);
@@ -156,10 +192,14 @@ export default function MrEstimatesPage() {
     const q = search.trim().toLowerCase();
     return estimates.filter((est) => {
       const step = getMrPriceStep(est);
-      if (stageFilter !== 'all' && step !== stageFilter) return false;
+      if (stageFilter === 'waiting') {
+        if (step !== 'quoted' && step !== 'line_price') return false;
+      } else if (stageFilter !== 'all' && step !== stageFilter) {
+        return false;
+      }
       if (!q) return true;
       const cNo = est.visit?.container?.number ?? '';
-      const party = est.party?.short_name ?? est.party?.name ?? '';
+      const party = formatLineDisplayName(est.party);
       return (
         est.number.toLowerCase().includes(q) ||
         cNo.toLowerCase().includes(q) ||
@@ -197,32 +237,94 @@ export default function MrEstimatesPage() {
 
   async function handleCreateEstimate(e: FormEvent) {
     e.preventDefault();
-    if (!activeDepotId || !visitId) return;
-    const validLines = lines
-      .filter((l) => l.locCode.trim() || Number(l.labourRupees) > 0 || Number(l.materialRupees) > 0)
-      .map((l) => ({
-        location_code: l.locCode.trim().toUpperCase(),
-        damage_code: l.damageCode.trim().toUpperCase() || undefined,
-        method_code: l.repairCode.trim().toUpperCase() || undefined,
-        labour_paise: Math.round((Number(l.labourRupees) || 0) * 100),
-        material_paise: Math.round((Number(l.materialRupees) || 0) * 100),
-        payer: l.payer,
-      }));
-    if (validLines.length === 0) return;
-    await syncSend(
-      'estimate.create',
-      {
-        visit_id: visitId,
-        lines: validLines,
-      },
-      { depotId: activeDepotId }
-    );
-    void drain();
-    setVisitId('');
-    setLines([{ ...EMPTY_LINE }]);
-    setShowDrawer(false);
-    setNote('M&R Estimate quoted from tariff — syncing to Supabase.');
-    setTimeout(() => void refreshMr(), 1200);
+    if (!activeDepotId || saving) return;
+    setFormError(null);
+    if (!visitId) {
+      setFormError('Select a container in the yard.');
+      return;
+    }
+    const validLines = showIiclLines
+      ? lines
+          .filter((l) => l.locCode.trim() || Number(l.labourRupees) > 0 || Number(l.materialRupees) > 0)
+          .map((l) => ({
+            location_code: l.locCode.trim().toUpperCase(),
+            damage_code: l.damageCode.trim().toUpperCase() || undefined,
+            method_code: l.repairCode.trim().toUpperCase() || undefined,
+            labour_paise: Math.round((Number(l.labourRupees) || 0) * 100),
+            material_paise: Math.round((Number(l.materialRupees) || 0) * 100),
+            payer: l.payer,
+          }))
+      : [];
+
+    const finalPaise = finalPriceRupees.trim() ? parseRupeesInputToPaise(finalPriceRupees) : null;
+    if (!finalPaise && validLines.length === 0) {
+      setFormError('Enter a Final price (₹, excl. GST) or add optional repair lines.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      let cmdId: string;
+      if (finalPaise && finalPaise > 0) {
+        cmdId = await syncSend(
+          'estimate.create_final',
+          {
+            visit_id: visitId,
+            final_price_paise: finalPaise,
+            payer: estPayer,
+            ...(estNote.trim() ? { note: estNote.trim() } : {}),
+            ...(estPhotoFile ? { photo_path: `mr/${visitId}/${estPhotoFile.name}` } : {}),
+            ...(validLines.length > 0 ? { lines: validLines } : {}),
+          },
+          { depotId: activeDepotId }
+        );
+      } else {
+        cmdId = await syncSend(
+          'estimate.create',
+          {
+            visit_id: visitId,
+            lines: validLines,
+          },
+          { depotId: activeDepotId }
+        );
+      }
+      void drain();
+      const db = getSyncDb();
+      const deadline = Date.now() + 8000;
+      let outcome = await db.outbox.get(cmdId);
+      while (
+        outcome &&
+        outcome.state !== 'applied' &&
+        outcome.state !== 'rejected' &&
+        outcome.state !== 'needs_attention' &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 200));
+        outcome = await db.outbox.get(cmdId);
+      }
+      if (outcome?.state === 'rejected' || outcome?.state === 'needs_attention') {
+        setFormError(outcome.last_error ?? 'Could not save estimate.');
+        return;
+      }
+
+      setVisitId('');
+      setBoxSearch('');
+      setFinalPriceRupees('');
+      setEstPayer('line');
+      setEstNote('');
+      setEstPhotoFile(null);
+      setShowIiclLines(false);
+      setLines([{ ...EMPTY_LINE }]);
+      setShowDrawer(false);
+      setNote(
+        finalPaise && finalPaise > 0
+          ? `Approved final price saved (${formatRupeesWhole(finalPaise)}, locked).`
+          : 'M&R Estimate quoted from repair lines — waiting for line.'
+      );
+      await refreshMr();
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function runQuickCmd(
@@ -264,9 +366,9 @@ export default function MrEstimatesPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-2xl font-bold">M&amp;R (Estimates &amp; Repairs)</h1>
+          <h1 className="font-display text-2xl font-bold">Repair estimates · prices without GST</h1>
           <p className="text-xs text-slate-500">
-            Quoted → Line price → Approved (locked) → Invoiced · prices exclude GST (added on the invoice)
+            Type an agreed Final price to approve and lock right away, or add optional repair lines.
           </p>
         </div>
         <button
@@ -310,129 +412,232 @@ export default function MrEstimatesPage() {
         </div>
       )}
 
-      {/* New Estimate IICL Builder Drawer */}
+      {/* Simple New Estimate Form (typed Final price + optional IICL lines) */}
       {showDrawer && (
         <form
           onSubmit={handleCreateEstimate}
           className="space-y-3 rounded-xl border border-[#E88B2A]/40 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <Wrench className="h-4 w-4 text-[#E88B2A]" /> New Repair Estimate (IICL)
-            </div>
-            <select
-              required
-              value={visitId}
-              onChange={(e) => setVisitId(e.target.value)}
-              className="font-mono-code h-9 min-w-[260px] rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-            >
-              <option value="">Select in-yard container</option>
-              {stock.map((b) => (
-                <option key={b.visit_id} value={b.visit_id}>
-                  {formatContainerNo(b.container_no)} · {b.iso_code || b.type_group || '—'} · {b.owner_name || '—'}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Wrench className="h-4 w-4 text-[#E88B2A]" /> New Repair Estimate
           </div>
 
-          <div className="space-y-2">
-            {lines.map((line, idx) => (
-              <div key={idx} className="grid grid-cols-2 gap-2 sm:grid-cols-7">
+          {formError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+              {formError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="lg:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Container *
+              </label>
+              <div className="flex gap-1.5">
                 <input
-                  value={line.locCode}
-                  onChange={(e) =>
-                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, locCode: e.target.value } : x)))
-                  }
-                  placeholder="IICL Loc (e.g. LS1N)"
-                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
-                />
-                <input
-                  value={line.damageCode}
-                  onChange={(e) =>
-                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, damageCode: e.target.value } : x)))
-                  }
-                  placeholder="Damage (e.g. DT)"
-                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
-                />
-                <input
-                  value={line.repairCode}
-                  onChange={(e) =>
-                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, repairCode: e.target.value } : x)))
-                  }
-                  placeholder="Repair (e.g. SP)"
-                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={line.labourRupees}
-                  onChange={(e) =>
-                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, labourRupees: e.target.value } : x)))
-                  }
-                  placeholder="Labour ₹"
-                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={line.materialRupees}
-                  onChange={(e) =>
-                    setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, materialRupees: e.target.value } : x)))
-                  }
-                  placeholder="Material ₹"
-                  className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  value={boxSearch}
+                  onChange={(e) => setBoxSearch(e.target.value)}
+                  placeholder="Search box…"
+                  className="h-9 w-28 rounded-lg border border-[#E2DBD0] px-2 text-xs dark:border-slate-700 dark:bg-slate-800"
                 />
                 <select
-                  value={line.payer}
-                  onChange={(e) =>
-                    setLines((prev) =>
-                      prev.map((x, i) =>
-                        i === idx ? { ...x, payer: e.target.value as DraftLine['payer'] } : x
-                      )
-                    )
-                  }
-                  className="h-9 rounded-lg border border-[#E2DBD0] bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  required
+                  value={visitId}
+                  onChange={(e) => setVisitId(e.target.value)}
+                  className="font-mono-code h-9 flex-1 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                 >
-                  <option value="line">Payer: Line</option>
-                  <option value="party">Payer: Party</option>
-                  <option value="lessor">Payer: Lessor</option>
-                  <option value="lessee">Payer: Lessee</option>
+                  <option value="">Select in-yard container</option>
+                  {filteredStockOptions.map((b) => (
+                    <option key={b.visit_id} value={b.visit_id}>
+                      {formatContainerNo(b.container_no)} · {b.iso_code || b.type_group || '—'} ·{' '}
+                      {formatLineDisplayName(b.owner_name)}
+                    </option>
+                  ))}
                 </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Final price (₹, excl. GST)
+              </label>
+              <input
+                type="number"
+                min={1}
+                step="0.01"
+                value={finalPriceRupees}
+                onChange={(e) => setFinalPriceRupees(e.target.value)}
+                placeholder="e.g. 12260"
+                className="font-mono-code h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Who pays
+              </label>
+              <select
+                value={estPayer}
+                onChange={(e) => setEstPayer(e.target.value as DraftLine['payer'])}
+                className="h-9 w-full rounded-lg border border-[#E2DBD0] bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="line">Shipping Line (default)</option>
+                <option value="party">Party / Customer</option>
+                <option value="lessor">Lessor</option>
+                <option value="lessee">Lessee</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Photo (optional)
+              </label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setEstPhotoFile(e.target.files?.[0] ?? null)}
+                className="block h-9 w-full rounded-lg border border-[#E2DBD0] px-2 py-1.5 text-[11px] file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-0.5 file:text-[10px] file:font-semibold dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              Note (optional)
+            </label>
+            <input
+              value={estNote}
+              onChange={(e) => setEstNote(e.target.value)}
+              placeholder="e.g. Agreed on call with line surveyor"
+              className="h-9 w-full rounded-lg border border-[#E2DBD0] px-3 text-xs dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+
+          <datalist id="mr-damage-codes">
+            {damageOptions.map((d) => (
+              <option key={d.code} value={d.code}>
+                {d.name}
+              </option>
+            ))}
+          </datalist>
+          <datalist id="mr-repair-methods">
+            {repairOptions.map((r) => (
+              <option key={r.code} value={r.code}>
+                {r.name}
+              </option>
+            ))}
+          </datalist>
+
+          <div className="border-t border-[#E2DBD0] pt-2.5 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowIiclLines((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#E88B2A] hover:underline"
+            >
+              {showIiclLines ? '− Hide repair lines' : '+ Add repair lines (optional)'}
+            </button>
+
+            {showIiclLines && (
+              <div className="mt-2.5 space-y-2">
+                {lines.map((line, idx) => (
+                  <div key={idx} className="grid grid-cols-2 gap-2 sm:grid-cols-7">
+                    <input
+                      value={line.locCode}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, locCode: e.target.value } : x)))
+                      }
+                      placeholder="Location (e.g. LS1N)"
+                      className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <input
+                      list="mr-damage-codes"
+                      value={line.damageCode}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, damageCode: e.target.value } : x)))
+                      }
+                      placeholder="Damage (e.g. DT)"
+                      className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <input
+                      list="mr-repair-methods"
+                      value={line.repairCode}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, repairCode: e.target.value } : x)))
+                      }
+                      placeholder="Repair (e.g. SP)"
+                      className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={line.labourRupees}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, labourRupees: e.target.value } : x)))
+                      }
+                      placeholder="Labour ₹"
+                      className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={line.materialRupees}
+                      onChange={(e) =>
+                        setLines((prev) => prev.map((x, i) => (i === idx ? { ...x, materialRupees: e.target.value } : x)))
+                      }
+                      placeholder="Material ₹"
+                      className="font-mono-code h-9 rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                    <select
+                      value={line.payer}
+                      onChange={(e) =>
+                        setLines((prev) =>
+                          prev.map((x, i) =>
+                            i === idx ? { ...x, payer: e.target.value as DraftLine['payer'] } : x
+                          )
+                        )
+                      }
+                      className="h-9 rounded-lg border border-[#E2DBD0] bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <option value="line">Line</option>
+                      <option value="party">Party</option>
+                      <option value="lessor">Lessor</option>
+                      <option value="lessee">Lessee</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setLines((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
+                      disabled={lines.length <= 1}
+                      className="inline-flex h-9 items-center justify-center rounded-lg border border-[#E2DBD0] text-slate-500 hover:text-red-600 disabled:opacity-40 dark:border-slate-700"
+                      title="Remove line"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
                 <button
                   type="button"
-                  onClick={() => setLines((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
-                  disabled={lines.length <= 1}
-                  className="inline-flex h-9 items-center justify-center rounded-lg border border-[#E2DBD0] text-slate-500 hover:text-red-600 disabled:opacity-40 dark:border-slate-700"
-                  title="Remove line"
+                  onClick={() => setLines((prev) => [...prev, { ...EMPTY_LINE }])}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] px-2.5 py-1 text-[11px] font-medium hover:border-[#E88B2A] dark:border-slate-700"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Plus className="h-3 w-3" /> Add row
                 </button>
               </div>
-            ))}
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2DBD0] pt-3 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setLines((prev) => [...prev, { ...EMPTY_LINE }])}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#E2DBD0] px-3 py-1.5 text-xs font-medium hover:border-[#E88B2A] dark:border-slate-700"
-            >
-              <Plus className="h-3.5 w-3.5" /> Add IICL Line
-            </button>
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <span className="font-mono-code font-bold text-[#0A1628] dark:text-white">
-                Quoted (excl. GST): {formatInrFromPaise(previewTotals.subtotalPaise)}
-              </span>
-              <span className="font-mono-code text-slate-500">
-                + GST 18% on invoice: {formatInrFromPaise(previewTotals.gstPaise)}
-              </span>
-              <button
-                type="submit"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 text-xs font-semibold text-[#0A1628]"
-              >
-                <Plus className="h-3.5 w-3.5" /> Save Quoted Estimate
-              </button>
+            <div className="text-[11px] text-slate-500">
+              {finalPriceRupees.trim()
+                ? 'Final price typed wins and locks right away (lines kept as breakdown if added).'
+                : `Quoted from lines: ${formatInrFromPaise(previewTotals.subtotalPaise)} (excl. GST)`}
             </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 text-xs font-semibold text-[#0A1628] disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Save'}
+            </button>
           </div>
         </form>
       )}
@@ -528,7 +733,7 @@ export default function MrEstimatesPage() {
                           <span className="ml-1.5 text-[10px] text-slate-400">{est.visit.container.iso_code}</span>
                         ) : null}
                       </td>
-                      <td className="px-3 py-2">{est.party?.short_name ?? est.party?.name ?? '—'}</td>
+                      <td className="px-3 py-2">{formatLineDisplayName(est.party)}</td>
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                         {st?.slot_code ? (
                           <Link

@@ -22,14 +22,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { ReleaseLetterRow } from '@/lib/data';
 import { istDateKey } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeContainerNo } from '@/lib/domain/iso6346';
+import { formatLineDisplayName } from '@/lib/domain/lines';
 import {
   addIstDays,
   buildReleaseLetterFilename,
   buildReleaseLetterSubject,
   cleanOptionalText,
+  isBoxWaitingAtGate,
   mapContainerTypeToShortCode,
   parseAndValidatePastedContainers,
   renderReleaseLetterBody,
+  summarizeEmptyPickerReason,
   type LetterheadKind,
   type RejectedPasteItem,
   type ReleaseLetterSettings,
@@ -138,6 +141,10 @@ export function ReleaseLetterBuilder({
     initialDraft?.charges_by_party_id ?? ''
   );
   const [chargesByName, setChargesByName] = useState<string>(initialDraft?.charges_by_name ?? '');
+  const [chargesByTouched, setChargesByTouched] = useState<boolean>(
+    Boolean(initialDraft?.charges_by_name && initialDraft.charges_by_name !== initialDraft.release_to_name)
+  );
+  const [moreOptionsOpen, setMoreOptionsOpen] = useState<boolean>(false);
   const [letterDate, setLetterDate] = useState<string>(initialDraft?.letter_date ?? todayIst);
   const [validTill, setValidTill] = useState<string>(
     initialDraft?.valid_till ??
@@ -227,19 +234,41 @@ export function ReleaseLetterBuilder({
     depot.name,
   ]);
 
-  // Mixed-line warning
-  const lineMixWarning = useMemo(() => {
-    const counts = new Map<string, number>();
+  // Mixed-line grouping & warning
+  const lineGroups = useMemo(() => {
+    const map = new Map<string, { lineId: string | null; lineName: string; boxes: YardCandidateBox[] }>();
     for (const b of selectedBoxes) {
-      const k = b.lineName || 'Unknown';
-      counts.set(k, (counts.get(k) ?? 0) + 1);
+      const displayName = formatLineDisplayName(b.lineName);
+      const key = b.lineId || displayName;
+      const cur = map.get(key) ?? { lineId: b.lineId, lineName: displayName === '—' ? 'Unknown' : displayName, boxes: [] };
+      cur.boxes.push(b);
+      map.set(key, cur);
     }
-    if (counts.size < 2) return null;
-    const summary = Array.from(counts.entries())
-      .map(([k, n]) => `${k} (${n})`)
-      .join(', ');
-    return `Selected boxes belong to ${counts.size} shipping lines: ${summary}.`;
+    return Array.from(map.values());
   }, [selectedBoxes]);
+
+  const lineMixWarning = useMemo(() => {
+    if (lineGroups.length < 2) return null;
+    const summary = lineGroups.map((g) => `${g.lineName} (${g.boxes.length})`).join(', ');
+    return `Selected boxes belong to ${lineGroups.length} lines: ${summary}.`;
+  }, [lineGroups]);
+
+  // Keep Charges borne by in sync with Release to unless manually customized
+  useEffect(() => {
+    if (!chargesByTouched) {
+      setChargesByPartyId(releaseToPartyId);
+      setChargesByName(releaseToName);
+    }
+  }, [chargesByTouched, releaseToPartyId, releaseToName]);
+
+  // Auto-suggest line only when all boxes share one shipping line; otherwise keep Mixed (null)
+  useEffect(() => {
+    if (lineGroups.length === 1 && lineGroups[0]?.lineId && !lineId) {
+      setLineId(lineGroups[0].lineId);
+    } else if (lineGroups.length > 1 && letterheadKind === 'company' && lineId) {
+      setLineId('');
+    }
+  }, [lineGroups, letterheadKind, lineId]);
 
   // Warn about any prefilled container numbers that couldn't be added
   const prefillSkipped = useMemo(() => {
@@ -270,9 +299,10 @@ export function ReleaseLetterBuilder({
   const eligiblePickerBoxes = useMemo(() => {
     const q = pickerSearch.trim().toUpperCase().replace(/\s+/g, '');
     return candidates.filter((b) => {
-      if (b.outAt || ['Out', 'Cancelled', 'Missed gate-out', 'Pre-advised', 'At gate'].includes(b.status)) {
+      if (b.outAt || ['Out', 'Cancelled', 'Missed gate-out'].includes(b.status)) {
         return false;
       }
+      if (isBoxWaitingAtGate(b)) return false;
       if (b.status === 'On hold' || b.hasActiveHoldFlag) return false;
       if (
         !settings.allowDamagedBoxes &&
@@ -292,6 +322,16 @@ export function ReleaseLetterBuilder({
       return true;
     });
   }, [candidates, settings.allowDamagedBoxes, letterId, moveAllocated, pickerLine, pickerGrade, pickerBlock, pickerSearch]);
+
+  const emptyPickerReason = useMemo(
+    () =>
+      summarizeEmptyPickerReason(candidates, {
+        currentLetterId: letterId,
+        moveAllocated,
+        allowDamaged: settings.allowDamagedBoxes,
+      }),
+    [candidates, letterId, moveAllocated, settings.allowDamagedBoxes]
+  );
 
   function openPicker() {
     setPickerDraftIds(new Set(selectedVisitIds));
@@ -390,8 +430,9 @@ export function ReleaseLetterBuilder({
       setErrorMsg('NO_CONTAINERS: Select at least one Empty In container before issuing.');
       return;
     }
-    if (!releaseToName.trim() || !chargesByName.trim()) {
-      setErrorMsg('MISSING_PARTY: Both "Release to" and "Charges borne by" are required.');
+    const effectiveChargesBy = chargesByName.trim() || releaseToName.trim();
+    if (!releaseToName.trim() || !effectiveChargesBy) {
+      setErrorMsg('MISSING_PARTY: Enter "Release to" before issuing.');
       return;
     }
 
@@ -399,7 +440,13 @@ export function ReleaseLetterBuilder({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const res = await sendAndWaitForCommand('letter.issue', buildCommandPayload(), { depotId });
+      const payload = {
+        ...buildCommandPayload(),
+        charges_by_name: effectiveChargesBy,
+        charges_by_party_id: chargesByPartyId || releaseToPartyId || null,
+        line_id: lineGroups.length > 1 && letterheadKind === 'company' ? null : lineId || null,
+      };
+      const res = await sendAndWaitForCommand('letter.issue', payload, { depotId });
       if (res.result?.status === 'rejected') {
         setErrorMsg(`${res.result.code ?? 'REJECTED'}: ${res.result.message ?? 'Could not issue letter.'}`);
         return;
@@ -417,12 +464,70 @@ export function ReleaseLetterBuilder({
         queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] }),
         queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] }),
       ]);
-      // Warm-store the official PDF in private Storage right at issue
       if (newId) {
         void fetch(`/api/docs/release-letter/${encodeURIComponent(newId)}`).catch(() => undefined);
       }
       setStatusMsg(`Issued ${newNo ?? 'Release Letter'} and froze contents.`);
       onIssuedOrSaved(newId ?? undefined, newNo);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSplitByLine() {
+    if (lineGroups.length < 2) return;
+    const effectiveChargesBy = chargesByName.trim() || releaseToName.trim();
+    if (!releaseToName.trim()) {
+      setErrorMsg('MISSING_PARTY: Enter "Release to" before splitting and issuing letters.');
+      return;
+    }
+
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    const issuedNumbers: string[] = [];
+    try {
+      for (const grp of lineGroups) {
+        const grpBody = bodyTouched
+          ? body.trim()
+          : renderReleaseLetterBody(settings.bodyTemplate, {
+              release_to: releaseToName.trim(),
+              charges_by: effectiveChargesBy,
+              line: grp.lineName,
+              count: grp.boxes.length,
+              depot: depot.name,
+            });
+        const res = await sendAndWaitForCommand(
+          'letter.issue',
+          {
+            ...buildCommandPayload(),
+            letter_id: null,
+            line_id: grp.lineId,
+            charges_by_name: effectiveChargesBy,
+            charges_by_party_id: chargesByPartyId || releaseToPartyId || null,
+            body: grpBody,
+            create_ro: createRo,
+            visit_ids: grp.boxes.map((b) => b.visitId),
+          },
+          { depotId }
+        );
+        if (res.result?.status === 'rejected') {
+          setErrorMsg(
+            `${grp.lineName}: ${res.result.code ?? 'REJECTED'} — ${res.result.message ?? 'Could not issue letter.'}`
+          );
+          return;
+        }
+        const no = typeof res.result?.number === 'string' ? res.result.number : grp.lineName;
+        issuedNumbers.push(no);
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] }),
+        queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] }),
+        queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] }),
+      ]);
+      setStatusMsg(`Split and issued ${issuedNumbers.length} letters: ${issuedNumbers.join(', ')}.`);
+      onIssuedOrSaved(undefined, issuedNumbers[0] ?? null);
+      onClose();
     } finally {
       setBusy(false);
     }
@@ -519,174 +624,37 @@ export function ReleaseLetterBuilder({
         </div>
       )}
 
-      {/* Split Screen: Form Left (5 cols) | Live A4 Preview Right (7 cols) */}
+      {/* Split Screen: Simple Form Left (5 cols) | Live A4 Preview Right (7 cols) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-5">
-          {/* Letterhead & Recipient */}
-          <div className="space-y-3 rounded-xl border border-[#E2DBD0] bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-sm font-semibold">Letterhead & Parties</div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={isIssuedNow}
-                onClick={() => setLetterheadKind('company')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
-                  letterheadKind === 'company'
-                    ? 'border-[#0A1628] bg-[#0A1628] text-white'
-                    : 'border-[#E2DBD0] bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                }`}
-              >
-                Company Letterhead
-              </button>
-              <button
-                type="button"
-                disabled={isIssuedNow}
-                onClick={() => setLetterheadKind('line')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
-                  letterheadKind === 'line'
-                    ? 'border-[#0A1628] bg-[#0A1628] text-white'
-                    : 'border-[#E2DBD0] bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                }`}
-              >
-                Shipping Line Letterhead
-              </button>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                Shipping Line {letterheadKind === 'line' ? '(used for letterhead)' : '(optional)'}
-              </label>
-              <select
-                disabled={isIssuedNow}
-                value={lineId}
-                onChange={(e) => setLineId(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              >
-                <option value="">Select shipping line</option>
-                {linesOnly.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name} {l.short_name ? `(${l.short_name})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-500">Letter Date (IST)</label>
-                <input
-                  disabled={isIssuedNow}
-                  type="date"
-                  value={letterDate}
-                  onChange={(e) => setLetterDate(e.target.value)}
-                  className="font-mono-code h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-500">Valid Till (optional)</label>
-                <input
-                  disabled={isIssuedNow}
-                  type="date"
-                  value={validTill}
-                  onChange={(e) => setValidTill(e.target.value)}
-                  className="font-mono-code h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-500">To (Terminal / Depot / Recipient)</label>
-              <input
-                disabled={isIssuedNow}
-                value={toName}
-                onChange={(e) => setToName(e.target.value)}
-                placeholder="e.g. MAPS ECY GANDHIDHAM"
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-              <textarea
-                disabled={isIssuedNow}
-                rows={2}
-                value={toAddress}
-                onChange={(e) => setToAddress(e.target.value)}
-                placeholder="Recipient address (optional)"
-                className="mt-1.5 w-full rounded-lg border border-[#E2DBD0] px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-            </div>
-
-            {/* Release to */}
-            <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-slate-500">Release To *</label>
-              <select
-                disabled={isIssuedNow}
-                value={releaseToPartyId}
-                onChange={(e) => {
-                  const pid = e.target.value;
-                  setReleaseToPartyId(pid);
-                  const found = parties.find((p) => p.id === pid);
-                  if (found) setReleaseToName(found.name);
-                }}
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              >
-                <option value="">Pick saved party or type custom below</option>
-                {parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.kind})
-                  </option>
-                ))}
-              </select>
-              <input
-                disabled={isIssuedNow}
-                value={releaseToName}
-                onChange={(e) => setReleaseToName(e.target.value)}
-                placeholder="Party name printed on letter *"
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-            </div>
-
-            {/* Charges borne by */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] font-medium text-slate-500">Charges Borne By *</label>
-                {!isIssuedNow && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setChargesByPartyId(releaseToPartyId);
-                      setChargesByName(releaseToName);
-                    }}
-                    className="text-[11px] font-semibold text-[#E88B2A] hover:underline"
-                  >
-                    Same as Release to
-                  </button>
-                )}
-              </div>
-              <select
-                disabled={isIssuedNow}
-                value={chargesByPartyId}
-                onChange={(e) => {
-                  const pid = e.target.value;
-                  setChargesByPartyId(pid);
-                  const found = parties.find((p) => p.id === pid);
-                  if (found) setChargesByName(found.name);
-                }}
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              >
-                <option value="">Pick saved party or type custom below</option>
-                {parties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.kind})
-                  </option>
-                ))}
-              </select>
-              <input
-                disabled={isIssuedNow}
-                value={chargesByName}
-                onChange={(e) => setChargesByName(e.target.value)}
-                placeholder="Billing party name printed in body *"
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-            </div>
+          {/* Step 1: Release to (one search box: saved party or free text) */}
+          <div className="space-y-2 rounded-xl border border-[#E2DBD0] bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900">
+            <label className="block text-sm font-semibold text-[#0A1628] dark:text-white">
+              Release to *
+            </label>
+            <input
+              disabled={isIssuedNow}
+              list="rl-release-to-parties"
+              value={releaseToName}
+              onChange={(e) => {
+                const val = e.target.value;
+                setReleaseToName(val);
+                const match = parties.find((p) => p.name.toLowerCase() === val.trim().toLowerCase());
+                setReleaseToPartyId(match?.id ?? '');
+              }}
+              placeholder="Search saved party or type name…"
+              className="h-10 w-full rounded-lg border border-[#E2DBD0] px-3 text-xs dark:border-slate-700 dark:bg-slate-800"
+            />
+            <datalist id="rl-release-to-parties">
+              {parties.map((p) => (
+                <option key={p.id} value={p.name}>
+                  {p.kind}
+                </option>
+              ))}
+            </datalist>
+            <p className="text-[11px] text-slate-500">
+              Defaults: Date today · Company letterhead · To {depot.name} · Charges by {chargesByName || releaseToName || 'Release to'}
+            </p>
           </div>
 
           {/* Containers Picker & List */}
@@ -716,9 +684,21 @@ export function ReleaseLetterBuilder({
             </div>
 
             {lineMixWarning && (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                <span>{lineMixWarning}</span>
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  <span>{lineMixWarning} Keep one letter with <strong>Line = Mixed</strong>, or split by line.</span>
+                </div>
+                {!isIssuedNow && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSplitByLine()}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0A1628] px-3 text-[11px] font-semibold text-white hover:opacity-95 disabled:opacity-50"
+                  >
+                    Split into {lineGroups.length} letters (1 RO per line)
+                  </button>
+                )}
               </div>
             )}
 
@@ -856,123 +836,224 @@ export function ReleaseLetterBuilder({
             )}
           </div>
 
-          {/* Letter Content & Options */}
-          <div className="space-y-3 rounded-xl border border-[#E2DBD0] bg-white p-4 text-xs dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-semibold">Letter Wording & Signatory</div>
-              {!isIssuedNow && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBodyTouched(false);
-                    setSubjectTouched(false);
-                  }}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E88B2A] hover:underline"
-                >
-                  <RotateCcw className="h-3 w-3" /> Reset template
-                </button>
-              )}
-            </div>
+          {/* Collapsed More Options */}
+          <div className="rounded-xl border border-[#E2DBD0] bg-white text-xs dark:border-slate-800 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setMoreOptionsOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/60"
+            >
+              <span>More options (letterhead, dates, wording, signatory)</span>
+              <span className="text-[11px] text-[#E88B2A]">{moreOptionsOpen ? 'Hide' : 'Show'}</span>
+            </button>
+            {moreOptionsOpen && (
+              <div className="space-y-3 border-t border-[#E2DBD0] p-4 dark:border-slate-800">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isIssuedNow}
+                    onClick={() => setLetterheadKind('company')}
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                      letterheadKind === 'company'
+                        ? 'border-[#0A1628] bg-[#0A1628] text-white'
+                        : 'border-[#E2DBD0] bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    Company Letterhead
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isIssuedNow}
+                    onClick={() => setLetterheadKind('line')}
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                      letterheadKind === 'line'
+                        ? 'border-[#0A1628] bg-[#0A1628] text-white'
+                        : 'border-[#E2DBD0] bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    Shipping Line Letterhead
+                  </button>
+                </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-500">Subject</label>
-              <input
-                disabled={isIssuedNow}
-                value={subject}
-                onChange={(e) => {
-                  setSubjectTouched(true);
-                  setSubject(e.target.value);
-                }}
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
-                <label className="text-[11px] font-medium text-slate-500">Body</label>
-                {!isIssuedNow && (
-                  <div className="flex flex-wrap gap-1">
-                    {TEMPLATE_TOKENS.map((tok) => (
-                      <button
-                        key={tok}
-                        type="button"
-                        onClick={() => {
-                          setBodyTouched(true);
-                          setBody((prev) => `${prev}${prev ? ' ' : ''}${tok}`);
-                        }}
-                        className="font-mono-code rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
-                      >
-                        {tok}
-                      </button>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">Shipping Line</label>
+                  <select
+                    disabled={isIssuedNow}
+                    value={lineId}
+                    onChange={(e) => setLineId(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="">{lineGroups.length > 1 ? 'Mixed' : 'Auto from selected boxes'}</option>
+                    {linesOnly.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {formatLineDisplayName(l)}
+                      </option>
                     ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-500">Letter Date (IST)</label>
+                    <input
+                      disabled={isIssuedNow}
+                      type="date"
+                      value={letterDate}
+                      onChange={(e) => setLetterDate(e.target.value)}
+                      className="font-mono-code h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
                   </div>
-                )}
-              </div>
-              <textarea
-                disabled={isIssuedNow}
-                rows={4}
-                value={body}
-                onChange={(e) => {
-                  setBodyTouched(true);
-                  setBody(e.target.value);
-                }}
-                className="w-full rounded-lg border border-[#E2DBD0] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-            </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-500">Valid Till (optional)</label>
+                    <input
+                      disabled={isIssuedNow}
+                      type="date"
+                      value={validTill}
+                      onChange={(e) => setValidTill(e.target.value)}
+                      className="font-mono-code h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-500">Closing Line</label>
-              <input
-                disabled={isIssuedNow}
-                value={closing}
-                onChange={(e) => setClosing(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-              />
-            </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">To (Depot / Recipient)</label>
+                  <input
+                    disabled={isIssuedNow}
+                    value={toName}
+                    onChange={(e) => setToName(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <textarea
+                    disabled={isIssuedNow}
+                    rows={2}
+                    value={toAddress}
+                    onChange={(e) => setToAddress(e.target.value)}
+                    placeholder="Recipient address (optional)"
+                    className="mt-1.5 w-full rounded-lg border border-[#E2DBD0] px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-500">Signatory Name</label>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">Charges Borne By</label>
+                  <input
+                    disabled={isIssuedNow}
+                    list="rl-release-to-parties"
+                    value={chargesByName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setChargesByTouched(true);
+                      setChargesByName(val);
+                      const match = parties.find((p) => p.name.toLowerCase() === val.trim().toLowerCase());
+                      setChargesByPartyId(match?.id ?? '');
+                    }}
+                    placeholder="Defaults to Release to"
+                    className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] font-semibold text-slate-500">Letter Wording</span>
+                  {!isIssuedNow && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBodyTouched(false);
+                        setSubjectTouched(false);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#E88B2A] hover:underline"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Reset template
+                    </button>
+                  )}
+                </div>
+
                 <input
                   disabled={isIssuedNow}
-                  value={signatoryName}
-                  onChange={(e) => setSignatoryName(e.target.value)}
-                  placeholder="Optional"
+                  value={subject}
+                  onChange={(e) => {
+                    setSubjectTouched(true);
+                    setSubject(e.target.value);
+                  }}
+                  placeholder="Subject"
                   className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                 />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-medium text-slate-500">Designation</label>
+
+                <div>
+                  <div className="mb-1 flex flex-wrap gap-1">
+                    {!isIssuedNow &&
+                      TEMPLATE_TOKENS.map((tok) => (
+                        <button
+                          key={tok}
+                          type="button"
+                          onClick={() => {
+                            setBodyTouched(true);
+                            setBody((prev) => `${prev}${prev ? ' ' : ''}${tok}`);
+                          }}
+                          className="font-mono-code rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          {tok}
+                        </button>
+                      ))}
+                  </div>
+                  <textarea
+                    disabled={isIssuedNow}
+                    rows={4}
+                    value={body}
+                    onChange={(e) => {
+                      setBodyTouched(true);
+                      setBody(e.target.value);
+                    }}
+                    className="w-full rounded-lg border border-[#E2DBD0] px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
                 <input
                   disabled={isIssuedNow}
-                  value={signatoryDesignation}
-                  onChange={(e) => setSignatoryDesignation(e.target.value)}
-                  placeholder="Authorised Signatory"
+                  value={closing}
+                  onChange={(e) => setClosing(e.target.value)}
+                  placeholder="Closing line"
                   className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                 />
-              </div>
-            </div>
 
-            <div className="space-y-1.5 border-t border-[#E2DBD0] pt-2.5 dark:border-slate-800">
-              <label className="flex items-center gap-2">
-                <input
-                  disabled={isIssuedNow}
-                  type="checkbox"
-                  checked={createRo}
-                  onChange={(e) => setCreateRo(e.target.checked)}
-                />
-                Create / link Release Order with these exact boxes on issue
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  disabled={isIssuedNow}
-                  type="checkbox"
-                  checked={showLocation}
-                  onChange={(e) => setShowLocation(e.target.checked)}
-                />
-                Include yard location column in equipment table
-              </label>
-            </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    disabled={isIssuedNow}
+                    value={signatoryName}
+                    onChange={(e) => setSignatoryName(e.target.value)}
+                    placeholder="Signatory name (optional)"
+                    className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                  <input
+                    disabled={isIssuedNow}
+                    value={signatoryDesignation}
+                    onChange={(e) => setSignatoryDesignation(e.target.value)}
+                    placeholder="Designation"
+                    className="h-9 w-full rounded-lg border border-[#E2DBD0] px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="space-y-1.5 border-t border-[#E2DBD0] pt-2.5 dark:border-slate-800">
+                  <label className="flex items-center gap-2">
+                    <input
+                      disabled={isIssuedNow}
+                      type="checkbox"
+                      checked={createRo}
+                      onChange={(e) => setCreateRo(e.target.checked)}
+                    />
+                    Create / link Release Order with these exact boxes on issue
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      disabled={isIssuedNow}
+                      type="checkbox"
+                      checked={showLocation}
+                      onChange={(e) => setShowLocation(e.target.checked)}
+                    />
+                    Include yard location column in equipment table
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1087,7 +1168,9 @@ export function ReleaseLetterBuilder({
             <div className="flex-1 overflow-y-auto">
               {eligiblePickerBoxes.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
-                  No eligible Empty In containers match your filters.
+                  {pickerSearch || pickerLine || pickerGrade || pickerBlock
+                    ? 'No eligible Empty In containers match your filters.'
+                    : emptyPickerReason}
                 </div>
               ) : (
                 <table className="w-full text-left text-xs">

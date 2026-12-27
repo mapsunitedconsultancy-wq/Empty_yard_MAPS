@@ -520,6 +520,15 @@ export function InfoTable({
   );
 }
 
+function friendlyPdfChargeCode(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (upper === 'LIFT_OFF') return 'Lift-off';
+  if (upper === 'LIFT_ON') return 'Lift-on';
+  if (upper === 'STORAGE') return 'Storage';
+  if (upper === 'WASHING' || upper === 'CLEANING') return 'Washing';
+  return code;
+}
+
 /** Pale amber charge strip (7 mm tall). */
 export function ChargeLine({
   widthMm,
@@ -546,7 +555,7 @@ export function ChargeLine({
     const payNote = receiptNo
       ? `Paid ${safeText(receiptMode)} · Receipt ${receiptNo}`
       : `Billed to ${safeText(billTo)}`;
-    summary = `${chargeCode} · ${formatInrFromPaise(ratePaise)} + GST (${gst}%) ${formatInrFromPaise(gstPaise)} = ${formatInrFromPaise(total)} · ${payNote}`;
+    summary = `${friendlyPdfChargeCode(chargeCode)} · ${formatInrFromPaise(ratePaise)} + GST (${gst}%) ${formatInrFromPaise(gstPaise)} = ${formatInrFromPaise(total)} · ${payNote}`;
   }
   return (
     <View

@@ -16,7 +16,9 @@ import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useDashboardData, useYardMapData } from '@/lib/data';
+import { computeAttentionItems, formatEventSentence } from '@/lib/domain/attention';
 import { formatIstTime } from '@/lib/domain/dates';
+import { formatLineDisplayName } from '@/lib/domain/lines';
 import { formatInrFromPaise, formatIndianDigits } from '@/lib/domain/money';
 
 const YardLayoutSvg = dynamic(
@@ -85,71 +87,15 @@ export default function DashboardPage() {
     };
   }, [dashQuery.data]);
 
-  const attentionItems = useMemo(() => {
-    const items: Array<{
-      id: string;
-      title: string;
-      detail: string;
-      severity: 'critical' | 'warning' | 'info';
-      href: string;
-    }> = [];
-
-    const data = dashQuery.data;
-    if (!data) return items;
-
-    if (data.estimatesAwaiting.length > 0) {
-      items.push({
-        id: 'att-est',
-        title: `${data.estimatesAwaiting.length} estimate(s) awaiting approval`,
-        detail: `${data.estimatesAwaiting[0]?.number ?? '—'} · ${formatInrFromPaise(data.estimatesAwaiting[0]?.total_paise ?? 0)}`,
-        severity: 'warning',
-        href: '/mr',
-      });
-    }
-    if (data.failedPti.length > 0) {
-      items.push({
-        id: 'att-pti',
-        title: `${data.failedPti.length} reefer PTI failure(s)`,
-        detail: data.failedPti[0]?.alarms || 'Check reefer unit alarms',
-        severity: 'critical',
-        href: '/pti',
-      });
-    }
-    if (data.gateQueue.length > 0) {
-      items.push({
-        id: 'att-gate',
-        title: `${data.gateQueue.length} truck(s) waiting for survey`,
-        detail: `${data.gateQueue[0]?.container_no ?? '—'} waiting ${data.gateQueue[0]?.wait_minutes ?? 0} min`,
-        severity: data.gateQueue.length >= 4 ? 'warning' : 'info',
-        href: '/pre-advice',
-      });
-    }
-    const longStay = data.stock.filter((r) => r.dwell_days_ist >= 60);
-    if (longStay.length > 0) {
-      items.push({
-        id: 'att-dwell',
-        title: `${longStay.length} long-stay container(s) (60+ days)`,
-        detail: `${longStay[0]?.container_no ?? '—'} at ${longStay[0]?.dwell_days_ist ?? 0} days`,
-        severity: 'warning',
-        href: `/containers/${encodeURIComponent(longStay[0]?.container_no ?? '')}`,
-      });
-    }
-    if (metrics.overduePhotos > 0) {
-      items.push({
-        id: 'att-photos',
-        title: `${metrics.overduePhotos} Quick Survey photo(s) overdue`,
-        detail: 'Pending yard photos past due time',
-        severity: 'critical',
-        href: '/stock?photo=pending',
-      });
-    }
-    return items.slice(0, 6);
-  }, [dashQuery.data, metrics.overduePhotos]);
+  const attentionItems = useMemo(
+    () => computeAttentionItems(dashQuery.data),
+    [dashQuery.data]
+  );
 
   const lineStock = useMemo(() => {
     const map = new Map<string, { name: string; s20: number; s40: number; total: number }>();
     for (const row of dashQuery.data?.stock ?? []) {
-      const name = row.owner_name ?? 'Unassigned';
+      const name = row.owner_name ? formatLineDisplayName(row.owner_name) : 'Unassigned';
       const cur = map.get(name) ?? { name, s20: 0, s40: 0, total: 0 };
       if (row.size_ft === 40 || row.size_ft === 45) cur.s40 += 1;
       else cur.s20 += 1;
@@ -452,9 +398,9 @@ export default function DashboardPage() {
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold">{ev.type}</div>
+                    <div className="truncate text-xs font-semibold">{formatEventSentence(ev)}</div>
                     <div className="font-mono-code truncate text-[11px] text-slate-500">
-                      #{ev.seq} {ev.container_no ? `· ${ev.container_no}` : ''}
+                      {formatIstTime(ev.occurred_at)} IST
                     </div>
                   </div>
                   <span className="font-mono-code shrink-0 text-[10px] text-slate-400">

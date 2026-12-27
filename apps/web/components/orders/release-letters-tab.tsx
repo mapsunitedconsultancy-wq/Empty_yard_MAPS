@@ -19,11 +19,13 @@ import {
   useReleaseLetters,
   type ReleaseLetterRow,
 } from '@/lib/data';
+import { formatLineDisplayName } from '@/lib/domain/lines';
 import {
   buildReleaseLetterFilename,
   cleanOptionalText,
   formatBoxesTableSummary,
   formatIstDdMmYyyy,
+  isBoxWaitingAtGate,
   normalizeReleaseLetterSettings,
 } from '@/lib/domain/release-letter';
 import { sendAndWaitForCommand } from '@/lib/sync';
@@ -326,7 +328,7 @@ export function ReleaseLettersTab({
           <option value="">All Lines</option>
           {lineOptions.map((l) => (
             <option key={l.id} value={l.id}>
-              {l.short_name ?? l.name}
+              {formatLineDisplayName(l)}
             </option>
           ))}
         </select>
@@ -379,6 +381,27 @@ export function ReleaseLettersTab({
                   const pct = total > 0 ? Math.round((outCnt / total) * 100) : 0;
                   const badge = statusBadge(rl.status, outCnt, total);
                   const filename = buildReleaseLetterFilename(rl.number, rl.release_to_name);
+                  const waitingBoxes = rl.lines.filter((l) =>
+                    isBoxWaitingAtGate({
+                      outAt: l.visit?.out_at ?? null,
+                      status: l.visit?.status ?? '',
+                      slotCode: l.slot_code_printed,
+                    })
+                  );
+                  const hasBadWaitingBox = waitingBoxes.length > 0 && rl.status !== 'cancelled' && rl.status !== 'completed';
+                  const distinctLines = new Set(
+                    rl.lines
+                      .map((l) => l.container?.owner_party_id)
+                      .filter((id): id is string => Boolean(id))
+                  );
+                  const lineLabel =
+                    distinctLines.size > 1
+                      ? 'Mixed'
+                      : rl.letterhead_kind === 'line'
+                        ? formatLineDisplayName(rl.line)
+                        : rl.line
+                          ? formatLineDisplayName(rl.line)
+                          : 'Company';
 
                   return (
                     <tr key={rl.id} className="hover:bg-amber-50/30 dark:hover:bg-slate-800/40">
@@ -401,11 +424,7 @@ export function ReleaseLettersTab({
                       <td className="max-w-[180px] truncate px-3 py-2 font-medium">
                         {rl.release_to_name || '—'}
                       </td>
-                      <td className="px-3 py-2">
-                        {rl.letterhead_kind === 'line'
-                          ? rl.line?.short_name ?? rl.line?.name ?? 'Line'
-                          : rl.line?.short_name ?? 'Company'}
-                      </td>
+                      <td className="px-3 py-2">{lineLabel}</td>
                       <td className="font-mono-code whitespace-nowrap px-3 py-2">
                         {formatBoxesTableSummary(rl.lines.map((l) => l.type_code_printed))}
                       </td>
@@ -418,11 +437,21 @@ export function ReleaseLettersTab({
                         </div>
                       </td>
                       <td className="px-3 py-2">
-                        <span
-                          className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}
-                        >
-                          {badge.label}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                          {hasBadWaitingBox && (
+                            <span
+                              title={`${waitingBoxes.length} box(es) on this letter are still waiting at Gate In`}
+                              className="inline-flex items-center whitespace-nowrap rounded-md border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-700"
+                            >
+                              Check boxes
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2 text-right">
                         <div className="inline-flex items-center gap-1">

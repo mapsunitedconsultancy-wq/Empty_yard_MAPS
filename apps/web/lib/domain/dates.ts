@@ -82,3 +82,27 @@ export function storageDaysIst(
   if (!inKey || !asOfKey) return 1;
   return Math.max(1, dayNumberFromKey(asOfKey) - dayNumberFromKey(inKey) + 1);
 }
+
+/** Whole IST calendar days from today until target YYYY-MM-DD (negative if past). */
+export function daysUntilIst(
+  targetDate: string | Date | null | undefined,
+  todayKey: string = istDateKey(new Date())
+): number | null {
+  if (!targetDate) return null;
+  const targetKey =
+    typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
+      ? targetDate
+      : istDateKey(targetDate);
+  if (!targetKey || !todayKey) return null;
+  return dayNumberFromKey(targetKey) - dayNumberFromKey(todayKey);
+}
+
+/** True when a YYYY-MM-DD validity date ends today or within `withinDays` days (inclusive). */
+export function isEndingSoon(
+  targetDate: string | Date | null | undefined,
+  todayKey: string = istDateKey(new Date()),
+  withinDays = 3
+): boolean {
+  const diff = daysUntilIst(targetDate, todayKey);
+  return diff !== null && diff >= 0 && diff <= withinDays;
+}

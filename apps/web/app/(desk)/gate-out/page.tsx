@@ -41,8 +41,10 @@ import {
   useVisitCharges,
 } from '@/lib/data';
 import { APPOINTMENT_SLOTS } from '@/lib/domain/appointments';
-import { formatIstDateTime, istDateKey } from '@/lib/domain/dates';
+import { formatIstDateTime, isEndingSoon, istDateKey } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo } from '@/lib/domain/iso6346';
+import { formatLineDisplayName, formatRoSizeTypeLabel, matchesRoLineType } from '@/lib/domain/lines';
+import { formatIstDdMmYyyy } from '@/lib/domain/release-letter';
 import {
   amountInWordsPaise,
   computeLineGstPaise,
@@ -203,8 +205,9 @@ function GateOutContent() {
   );
   const roValidityLabel = useMemo(() => {
     if (!selectedRoEntry) return 'No Release Order selected';
+    const validFmt = formatIstDdMmYyyy(selectedRoEntry.ro.valid_till) || selectedRoEntry.ro.valid_till;
     if (isRoExpired) {
-      return `Expired (${selectedRoEntry.ro.valid_till})`;
+      return `Expired (${validFmt})`;
     }
     const diffDays = Math.max(
       0,
@@ -215,8 +218,8 @@ function GateOutContent() {
       )
     );
     return diffDays === 0
-      ? `Valid till today (${selectedRoEntry.ro.valid_till})`
-      : `Valid till ${selectedRoEntry.ro.valid_till} · ${diffDays}d left`;
+      ? `Valid till today (${validFmt})`
+      : `Valid till ${validFmt} · ${diffDays}d left`;
   }, [selectedRoEntry, isRoExpired, todayIst]);
   const balanceLeft = selectedRoEntry
     ? selectedRoEntry.line.qty - selectedRoEntry.line.issued
@@ -230,7 +233,6 @@ function GateOutContent() {
   // ALL placed containers in yard (True FIFO: oldest Gate-In first, RO-compatible flagged, real tiersAbove)
   const pickList = useMemo(() => {
     const slotByCode = new Map(slots.map((s) => [s.code, s]));
-    const reqSize = selectedRoEntry ? Number(selectedRoEntry.line.size_type) : null;
     const reqGrade = selectedRoEntry?.line.grade;
 
     return stock
@@ -241,7 +243,7 @@ function GateOutContent() {
           slot && b.tier !== null
             ? slot.tiers.filter((t) => t.tier > b.tier!).length
             : 0;
-        const sizeMatch = !reqSize || b.size_ft === reqSize;
+        const sizeMatch = !selectedRoEntry || matchesRoLineType(b, selectedRoEntry.line.size_type);
         const gradeMatch =
           !reqGrade || reqGrade === 'ANY' || (b.grade ?? '') === reqGrade;
         const lineMatch =
@@ -315,14 +317,13 @@ function GateOutContent() {
       nextEntry.ro.status === 'expired' ||
       nextEntry.ro.valid_till < todayIst;
     if (nextExpired) return;
-    const reqSize = Number(nextEntry.line.size_type);
     const reqGrade = nextEntry.line.grade;
     const best = pickList.find(
       (c) =>
         !c.isHold &&
         c.tiersAbove === 0 &&
         c.box.owner_party_id === nextEntry.ro.line_id &&
-        c.box.size_ft === reqSize &&
+        matchesRoLineType(c.box, nextEntry.line.size_type) &&
         (reqGrade === 'ANY' || (c.box.grade ?? '') === reqGrade)
     );
     if (best) {
@@ -1106,7 +1107,7 @@ function GateOutContent() {
                           const expired = ro.valid_till < todayIst || ro.status === 'expired';
                           return (
                             <option key={line.id} value={line.id}>
-                              {ro.number} · Booking {ro.booking_no || '—'} · {ro.line?.short_name ?? ro.line?.name} · {line.size_type}&apos; Grade {line.grade} ({line.issued}/{line.qty} out){expired ? ' [EXPIRED]' : ''}
+                              {ro.number} · Booking {ro.booking_no || '—'} · {formatLineDisplayName(ro.line)} · {formatRoSizeTypeLabel(line.size_type)} Grade {line.grade} ({line.issued}/{line.qty} out){expired ? ' [EXPIRED]' : ''}
                             </option>
                           );
                         })}
@@ -1141,11 +1142,16 @@ function GateOutContent() {
                               : 'border-emerald-200 bg-emerald-50 text-emerald-800'
                           }`}
                         >
-                          <span className="inline-flex items-center gap-2">
+                          <span className="inline-flex flex-wrap items-center gap-2">
                             <Clock className="h-4 w-4" />
                             {isRoExpired
                               ? `Release blocked — ${roValidityLabel}`
                               : roValidityLabel}
+                            {!isRoExpired && isEndingSoon(selectedRoEntry.ro.valid_till, todayIst, 3) && (
+                              <span className="whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                Ends {formatIstDdMmYyyy(selectedRoEntry.ro.valid_till)}
+                              </span>
+                            )}
                           </span>
                           <span className="font-mono-code text-[11px]">
                             {selectedRoEntry.ro.booking_no || selectedRoEntry.ro.number}
@@ -1154,11 +1160,11 @@ function GateOutContent() {
                         <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3 sm:grid-cols-4 dark:bg-slate-800">
                           <div>
                             <span className="text-slate-500">Line:</span>{' '}
-                            <strong>{selectedRoEntry.ro.line?.short_name ?? selectedRoEntry.ro.line?.name ?? '—'}</strong>
+                            <strong>{formatLineDisplayName(selectedRoEntry.ro.line)}</strong>
                           </div>
                           <div>
                             <span className="text-slate-500">Type / Grade:</span>{' '}
-                            <strong>{selectedRoEntry.line.size_type}&apos; Grade {selectedRoEntry.line.grade}</strong>
+                            <strong>{formatRoSizeTypeLabel(selectedRoEntry.line.size_type)} Grade {selectedRoEntry.line.grade}</strong>
                           </div>
                           <div>
                             <span className="text-slate-500">Balance:</span>{' '}

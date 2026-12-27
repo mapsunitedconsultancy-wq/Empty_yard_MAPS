@@ -9,6 +9,7 @@ export type LetterheadKind = 'company' | 'line';
 export type ReleaseLetterRefusalCode =
   | 'BAD_CHECK_DIGIT'
   | 'NOT_IN_YARD'
+  | 'NOT_GATED_IN'
   | 'ON_HOLD'
   | 'ON_OTHER_LETTER'
   | 'ALLOCATED_ELSEWHERE'
@@ -35,10 +36,9 @@ export interface ReleaseLetterSettings {
 }
 
 export const DEFAULT_RL_BODY_TEMPLATE =
-  'Please release the below-mentioned {count} empty container(s) lying at {depot} to M/s {release_to}. All depot handling / lift-on / storage charges will be borne by M/s {charges_by}.';
+  'We hereby authorize the release of the empty containers listed below to {release_to}. We confirm that all charges related to the movement of these empty containers shall be borne by {charges_by} and charged to their account.';
 
-export const DEFAULT_RL_CLOSING_TEXT =
-  'Kindly arrange to hand over the equipment against proper identification and acknowledgement.';
+export const DEFAULT_RL_CLOSING_TEXT = 'Thank you for your cooperation.';
 
 export const DEFAULT_TYPE_SHORT_CODE_MAP: Record<string, string> = {
   '20GP': '20DC',
@@ -85,12 +85,20 @@ const MR_STATUSES = new Set([
   'Awaiting re-inspection',
 ]);
 
+const WAITING_AT_GATE_STATUSES = new Set([
+  'Pre-advised',
+  'At gate',
+  'Awaiting survey',
+  'Pending survey',
+  'Pending from Surveyor',
+  'Surveyed',
+  'Awaiting placement',
+]);
+
 const NON_YARD_STATUSES = new Set([
   'Out',
   'Cancelled',
   'Missed gate-out',
-  'Pre-advised',
-  'At gate',
 ]);
 
 /** Clean optional text so "undefined", "null", and "NaN" never appear on an external letter. */
@@ -374,6 +382,67 @@ export interface YardCandidateBox {
   activeLetterNo?: string | null;
   allocatedRoId?: string | null;
   allocatedRoNo?: string | null;
+  gateInDone?: boolean;
+}
+
+/** True when a visit is still waiting at Gate In / Pending from Surveyor (not placed Empty In). */
+export function isBoxWaitingAtGate(box: {
+  outAt?: string | null;
+  status?: string | null;
+  slotCode?: string | null;
+  gateInDone?: boolean;
+}): boolean {
+  if (box.outAt) return false;
+  const st = cleanOptionalText(box.status);
+  if (NON_YARD_STATUSES.has(st)) return false;
+  if (WAITING_AT_GATE_STATUSES.has(st)) return true;
+  if (box.gateInDone === false) return true;
+  if (box.slotCode === null || box.slotCode === undefined) {
+    // Only flag missing slot if explicitly checking candidate objects with slotCode key
+    return 'slotCode' in box;
+  }
+  return false;
+}
+
+/** Human explanation when the Empty In picker shows 0 eligible containers. */
+export function summarizeEmptyPickerReason(
+  candidates: YardCandidateBox[],
+  opts: { currentLetterId?: string | null; moveAllocated?: boolean; allowDamaged?: boolean } = {}
+): string {
+  const byLetter = new Map<string, number>();
+  let waitingAtGate = 0;
+  let allocated = 0;
+  let onHold = 0;
+  let inMr = 0;
+
+  for (const b of candidates) {
+    if (b.outAt || NON_YARD_STATUSES.has(b.status)) continue;
+    if (isBoxWaitingAtGate(b)) {
+      waitingAtGate += 1;
+    } else if (b.activeLetterId && b.activeLetterId !== (opts.currentLetterId ?? null)) {
+      const no = b.activeLetterNo || 'another letter';
+      byLetter.set(no, (byLetter.get(no) ?? 0) + 1);
+    } else if (b.allocatedRoId && !opts.moveAllocated) {
+      allocated += 1;
+    } else if (b.status === 'On hold' || b.hasActiveHoldFlag) {
+      onHold += 1;
+    } else if (!opts.allowDamaged && MR_STATUSES.has(b.status)) {
+      inMr += 1;
+    }
+  }
+
+  const parts: string[] = [];
+  for (const [rlNo, n] of byLetter.entries()) {
+    parts.push(`${n} box${n === 1 ? '' : 'es'} already on ${rlNo}`);
+  }
+  if (waitingAtGate > 0) parts.push(`${waitingAtGate} waiting at gate`);
+  if (allocated > 0) parts.push(`${allocated} allocated to release orders`);
+  if (onHold > 0) parts.push(`${onHold} on hold`);
+  if (inMr > 0) parts.push(`${inMr} in M&R`);
+
+  return parts.length > 0
+    ? `No free Empty In containers available (${parts.join(' · ')}).`
+    : 'No Empty In containers are currently in the yard.';
 }
 
 export interface RejectedPasteItem {
@@ -400,6 +469,14 @@ export function checkBoxEligibilityForReleaseLetter(
       ok: false,
       code: 'NOT_IN_YARD',
       reason: `Not in yard (${outLabel})`,
+    };
+  }
+
+  if (isBoxWaitingAtGate(box)) {
+    return {
+      ok: false,
+      code: 'NOT_GATED_IN',
+      reason: 'Not gated in yet (waiting at gate)',
     };
   }
 
