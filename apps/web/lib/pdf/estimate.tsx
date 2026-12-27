@@ -4,6 +4,11 @@ import { Document, Page, Text, View } from '@react-pdf/renderer';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatInrFromPaise } from '@/lib/domain/money';
 import {
+  formatApprovalRefLabel,
+  formatDamageCodeLabel,
+  formatRepairMethodLabel,
+} from '@/lib/domain/mr-price';
+import {
   A4_PORTRAIT,
   AmountInWordsBlock,
   COLORS,
@@ -70,7 +75,7 @@ export function EstimateDocument({ data }: { data: EstimatePdfData }) {
                   mono: true,
                   bold: Boolean(data.priceLocked),
                 },
-                { label: 'Approval Ref', value: safeText(data.approvalRef), mono: true },
+                { label: 'Approval Ref', value: formatApprovalRefLabel(data.approvalRef, data.finalTypedBy) },
                 { label: 'Decided At', value: data.decidedAt ? `${formatIstDateTime(data.decidedAt)} IST` : 'Pending', mono: true },
               ]}
             />
@@ -110,7 +115,7 @@ export function EstimateDocument({ data }: { data: EstimatePdfData }) {
                 >
                   <Text style={{ width: mm(8), fontSize: 7, fontFamily: 'NotoSansMono' }}>{i + 1}</Text>
                   <Text style={{ width: mm(18), fontSize: 7, fontFamily: 'NotoSansMono', fontWeight: 700 }}>{safeText(l.locationCode)}</Text>
-                  <Text style={{ width: mm(38), fontSize: 6.8 }}>{`${safeText(l.component)} / ${safeText(l.damageCode)} / ${safeText(l.methodCode)}`}</Text>
+                  <Text style={{ width: mm(38), fontSize: 6.6 }}>{`${safeText(l.component)} / ${formatDamageCodeLabel(l.damageCode)} / ${formatRepairMethodLabel(l.methodCode)}`}</Text>
                   <Text style={{ width: mm(12), fontSize: 7, fontFamily: 'NotoSansMono', textAlign: 'right' }}>{l.labourHrs}</Text>
                   <Text style={{ width: mm(24), fontSize: 7, fontFamily: 'NotoSansMono', textAlign: 'right' }}>{formatInrFromPaise(l.labourPaise)}</Text>
                   <Text style={{ width: mm(24), fontSize: 7, fontFamily: 'NotoSansMono', textAlign: 'right' }}>{formatInrFromPaise(l.materialPaise)}</Text>
@@ -136,7 +141,7 @@ export function EstimateDocument({ data }: { data: EstimatePdfData }) {
               </View>
             </View>
             <View style={{ width: mm(80), flexDirection: 'row', gap: mm(4) }}>
-              <SignatureBox label="Line Surveyor" name={data.approvalRef} widthMm={38} heightMm={22} />
+              <SignatureBox label="Line Surveyor" name={data.approvalRef?.toUpperCase() === 'AUTO_LIMIT' ? 'Auto-approved' : data.approvalRef} widthMm={38} heightMm={22} />
               <SignatureBox label="Depot Manager" name={data.header.generatedBy} widthMm={38} heightMm={22} />
             </View>
           </View>

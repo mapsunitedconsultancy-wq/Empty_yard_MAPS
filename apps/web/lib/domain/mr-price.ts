@@ -14,6 +14,7 @@ export type EstimatePriceAction =
   | 'line_offer'
   | 'counter'
   | 'accepted'
+  | 'final_typed'
   | 'rejected'
   | 'invoiced'
   | 'invoice_cancelled';
@@ -48,6 +49,11 @@ export interface MrEstimatePriceFields {
   price_locked?: boolean | null;
   reject_reason?: string | null;
   approver_name?: string | null;
+  approval_ref?: string | null;
+  final_typed_by?: string | null;
+  final_typed_at?: string | null;
+  note?: string | null;
+  photo_path?: string | null;
   sent_at?: string | null;
   decided_at?: string | null;
   invoice_id?: string | null;
@@ -301,6 +307,55 @@ export function buildApprovedMrInvoiceLines(
   return result;
 }
 
+export const DAMAGE_CODE_LABELS: Record<string, string> = {
+  DT: 'Dent',
+  BT: 'Bent',
+  HO: 'Hole',
+  CU: 'Cut',
+  BR: 'Broken',
+  MS: 'Missing',
+  CO: 'Corroded',
+  DY: 'Dirty',
+  RS: 'Rust / Corrosion',
+  CR: 'Crack / Split',
+};
+
+export const REPAIR_METHOD_LABELS: Record<string, string> = {
+  SP: 'Straighten',
+  RP: 'Replace',
+  PA: 'Patch',
+  WE: 'Weld',
+  CL: 'Clean',
+  RE: 'Refurbish',
+};
+
+export function formatDamageCodeLabel(code: string | null | undefined, customName?: string | null): string {
+  const c = String(code ?? '').trim().toUpperCase();
+  if (!c) return '—';
+  const name = (customName ?? '').trim() || DAMAGE_CODE_LABELS[c];
+  return name ? `${c} (${name})` : c;
+}
+
+export function formatRepairMethodLabel(code: string | null | undefined, customName?: string | null): string {
+  const c = String(code ?? '').trim().toUpperCase();
+  if (!c) return '—';
+  const name = (customName ?? '').trim() || REPAIR_METHOD_LABELS[c];
+  return name ? `${c} (${name})` : c;
+}
+
+export function formatApprovalRefLabel(ref: string | null | undefined, finalTypedBy?: string | null): string {
+  const cleanTyped = (finalTypedBy ?? '').trim();
+  if (cleanTyped) {
+    return cleanTyped.toLowerCase().startsWith('final price typed by')
+      ? cleanTyped
+      : `Final price typed by ${cleanTyped}`;
+  }
+  const clean = (ref ?? '').trim();
+  if (!clean) return '—';
+  if (clean.toUpperCase() === 'AUTO_LIMIT') return 'Approved automatically (within contract limit)';
+  return clean;
+}
+
 export function formatMrHistoryActionLabel(action: string): string {
   switch (action) {
     case 'quoted':
@@ -313,6 +368,8 @@ export function formatMrHistoryActionLabel(action: string): string {
       return 'countered';
     case 'accepted':
       return 'accepted · final';
+    case 'final_typed':
+      return 'final typed';
     case 'rejected':
       return 'rejected';
     case 'invoiced':

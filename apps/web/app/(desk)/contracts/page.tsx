@@ -6,7 +6,10 @@ import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useContracts, useGateMasters } from '@/lib/data';
+import { isEndingSoon, istDateKey } from '@/lib/domain/dates';
+import { formatLineDisplayName } from '@/lib/domain/lines';
 import { formatInrFromPaise } from '@/lib/domain/money';
+import { formatIstDdMmYyyy } from '@/lib/domain/release-letter';
 import { syncSend } from '@/lib/sync';
 
 export default function ContractsPage() {
@@ -150,7 +153,7 @@ export default function ContractsPage() {
           >
             <option value="">Shipping line / lessor</option>
             {lines.map((l) => (
-              <option key={l.id} value={l.id}>{l.name}</option>
+              <option key={l.id} value={l.id}>{formatLineDisplayName(l)}</option>
             ))}
           </select>
           <input
@@ -265,11 +268,24 @@ export default function ContractsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filtered.map((c) => (
+                {filtered.map((c) => {
+                  const fromFmt = formatIstDdMmYyyy(c.valid_from) || c.valid_from;
+                  const toFmt = c.valid_to ? formatIstDdMmYyyy(c.valid_to) || c.valid_to : 'Open';
+                  const endingSoon = c.active && c.valid_to && isEndingSoon(c.valid_to, istDateKey(new Date()), 3);
+                  return (
                   <tr key={c.id}>
-                    <td className="px-3 py-2 font-semibold">{c.party?.short_name ?? c.party?.name ?? '—'}</td>
+                    <td className="px-3 py-2 font-semibold">{formatLineDisplayName(c.party)}</td>
                     <td className="px-3 py-2">{c.name}</td>
-                    <td className="font-mono-code px-3 py-2">{c.valid_from} → {c.valid_to ?? 'Open'}</td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono-code">{fromFmt} → {toFmt}</span>
+                        {endingSoon && (
+                          <span className="whitespace-nowrap rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                            Ends {toFmt}
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="font-mono-code px-3 py-2">
                       20&apos;: {c.free_days['20'] ?? 0}d · 40&apos;: {c.free_days['40'] ?? 0}d
                     </td>
@@ -289,7 +305,8 @@ export default function ContractsPage() {
                     </td>
                     <td className="px-3 py-2"><StatusChip status={c.active ? 'Active' : 'Inactive'} /></td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

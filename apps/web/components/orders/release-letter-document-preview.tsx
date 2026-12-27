@@ -73,7 +73,7 @@ export function ReleaseLetterDocumentPreview({
   const isLine = data.letterheadKind === 'line' && Boolean(cleanOptionalText(data.lineName));
   const issuerName = isLine
     ? cleanOptionalText(data.lineName)
-    : cleanOptionalText(data.companyName) || cleanOptionalText(data.depotName);
+    : cleanOptionalText(data.depotName) || cleanOptionalText(data.companyName);
   const badgeText = isLine
     ? (cleanOptionalText(data.lineShortName) || issuerName).slice(0, 4).toUpperCase()
     : (cleanOptionalText(data.depotCode).split('-')[0] || 'MAPS').slice(0, 4).toUpperCase();
@@ -176,7 +176,12 @@ export function ReleaseLetterDocumentPreview({
                       {issuerName || 'Company Letterhead'}
                     </div>
                     <div className="text-[0.78em] text-slate-500">
-                      {isLine ? 'Shipping Line / Equipment Owner' : cleanOptionalText(data.depotName)}
+                      {isLine
+                        ? 'Shipping Line / Equipment Owner'
+                        : cleanOptionalText(data.companyName) &&
+                            cleanOptionalText(data.companyName).toLowerCase() !== issuerName.toLowerCase()
+                          ? cleanOptionalText(data.companyName)
+                          : 'Empty Container Yard'}
                     </div>
                   </div>
                 </div>

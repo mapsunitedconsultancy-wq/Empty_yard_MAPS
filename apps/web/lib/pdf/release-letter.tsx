@@ -26,7 +26,7 @@ function LetterheadHeader({ data }: { data: ReleaseLetterPdfData }) {
   const isLine = data.letterheadKind === 'line' && Boolean(data.lineHeader?.name);
   const issuerName = isLine
     ? cleanOptionalText(data.lineHeader?.name)
-    : cleanOptionalText(data.header.companyName) || cleanOptionalText(data.header.depotName);
+    : cleanOptionalText(data.header.depotName) || cleanOptionalText(data.header.companyName);
   const badgeText = isLine
     ? (cleanOptionalText(data.lineHeader?.shortName) || issuerName).slice(0, 4).toUpperCase()
     : (cleanOptionalText(data.header.depotCode).split('-')[0] || 'MAPS').slice(0, 4).toUpperCase();
@@ -57,9 +57,9 @@ function LetterheadHeader({ data }: { data: ReleaseLetterPdfData }) {
       : '';
   const companySubLabel =
     !isLine &&
-    cleanOptionalText(data.header.depotName) &&
-    cleanOptionalText(data.header.depotName).toLowerCase() !== issuerName.toLowerCase()
-      ? cleanOptionalText(data.header.depotName)
+    cleanOptionalText(data.header.companyName) &&
+    cleanOptionalText(data.header.companyName).toLowerCase() !== issuerName.toLowerCase()
+      ? cleanOptionalText(data.header.companyName)
       : 'Empty Container Yard';
 
   return (
@@ -299,7 +299,7 @@ export function ReleaseLetterDocument({ data }: { data: ReleaseLetterPdfData }) 
   const isLine = data.letterheadKind === 'line' && Boolean(data.lineHeader?.name);
   const issuerName = isLine
     ? cleanOptionalText(data.lineHeader?.name)
-    : cleanOptionalText(data.header.companyName) || cleanOptionalText(data.header.depotName);
+    : cleanOptionalText(data.header.depotName) || cleanOptionalText(data.header.companyName);
 
   const pages = paginateReleaseLetterLines(data.lines, 18, 30);
   const totalSummary = summarizeContainerTypeCounts(data.lines.map((l) => l.typeCode));

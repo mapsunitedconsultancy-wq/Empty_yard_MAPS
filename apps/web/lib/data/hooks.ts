@@ -2019,7 +2019,7 @@ export function useMrData(depotId: string | null) {
     staleTime: 10_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [estRes, repRes, linesRes, pricesRes] = await Promise.all([
+      const [estRes, repRes, linesRes, pricesRes, dmgRes, methRes] = await Promise.all([
         supabase
           .from('estimates')
           .select(
@@ -2048,6 +2048,18 @@ export function useMrData(depotId: string | null) {
           .eq('depot_id', depotId!)
           .order('created_at', { ascending: false })
           .limit(1000),
+        supabase
+          .from('damage_codes')
+          .select('code, name')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('code'),
+        supabase
+          .from('repair_methods')
+          .select('code, name')
+          .eq('depot_id', depotId!)
+          .eq('active', true)
+          .order('code'),
       ]);
       if (estRes.error) throw estRes.error;
       if (repRes.error) throw repRes.error;
@@ -2116,6 +2128,7 @@ export function useMrData(depotId: string | null) {
             | 'line_offer'
             | 'counter'
             | 'accepted'
+            | 'final_typed'
             | 'rejected'
             | 'invoiced'
             | 'invoice_cancelled';
@@ -2126,6 +2139,8 @@ export function useMrData(depotId: string | null) {
           note: string | null;
           created_at: string;
         }>,
+        damageCodes: (!dmgRes.error ? (dmgRes.data ?? []) : []) as Array<{ code: string; name: string }>,
+        repairMethods: (!methRes.error ? (methRes.data ?? []) : []) as Array<{ code: string; name: string }>,
       };
     },
   });
@@ -3590,7 +3605,7 @@ export function useEmptyInCandidates(depotId: string | null) {
     staleTime: 10_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [visitsRes, allocsRes, activeRlLinesRes, flagsRes] = await Promise.all([
+      const [visitsRes, allocsRes, activeRlLinesRes, flagsRes, gateInRes] = await Promise.all([
         supabase
           .from('container_visits')
           .select(
@@ -3614,9 +3629,23 @@ export function useEmptyInCandidates(depotId: string | null) {
           .eq('depot_id', depotId!)
           .is('cleared_at', null)
           .in('kind', ['blacklisted', 'lessor_hold']),
+        supabase
+          .from('gate_transactions')
+          .select('visit_id')
+          .eq('depot_id', depotId!)
+          .eq('direction', 'in')
+          .not('completed_at', 'is', null)
+          .limit(1500),
       ]);
 
       if (visitsRes.error) throw visitsRes.error;
+
+      const gateInDoneVisits = new Set<string>();
+      if (!gateInRes.error) {
+        for (const g of gateInRes.data ?? []) {
+          if (g.visit_id) gateInDoneVisits.add(String(g.visit_id));
+        }
+      }
 
       const allocByVisit = new Map<string, { roId: string; roNo: string }>();
       if (!allocsRes.error) {
@@ -3699,6 +3728,7 @@ export function useEmptyInCandidates(depotId: string | null) {
           activeLetterNo: activeLetter?.letterNo ?? null,
           allocatedRoId: alloc?.roId ?? null,
           allocatedRoNo: alloc?.roNo ?? null,
+          gateInDone: gateInDoneVisits.has(visitId) && Boolean(slotObj?.code),
         };
       });
     },

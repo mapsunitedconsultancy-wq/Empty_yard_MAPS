@@ -534,6 +534,10 @@ export async function loadEstimatePdfData(
     sentAt: (est.sent_at as string | null) ?? null,
     decidedAt: (est.decided_at as string | null) ?? null,
     approvalRef: (est.approval_ref as string | null) ?? null,
+    finalTypedBy:
+      typeof est.approval_ref === 'string' && est.approval_ref.toLowerCase().startsWith('final price typed by ')
+        ? est.approval_ref
+        : null,
     reprint,
     lines: (lines ?? []).map((l) => ({
       locationCode: String(l.location_code ?? '—'),
