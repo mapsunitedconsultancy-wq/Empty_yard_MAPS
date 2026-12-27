@@ -184,6 +184,39 @@ export function usePendingPhotos(depotId: string | null) {
   });
 }
 
+export function useGateOutPhotoCounts(depotId: string | null) {
+  return useQuery({
+    queryKey: ['gate-out-photo-counts', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async () => {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('photos')
+        .select('visit_id, slot_code')
+        .eq('depot_id', depotId!)
+        .in('stage', ['GATE_OUT', 'OUT'])
+        .eq('is_current', true)
+        .not('visit_id', 'is', null)
+        .limit(2000);
+      if (error) return {} as Record<string, number>;
+      const map = new Map<string, Set<string>>();
+      for (const row of data ?? []) {
+        const vid = row.visit_id ? String(row.visit_id) : '';
+        if (!vid) continue;
+        const set = map.get(vid) ?? new Set<string>();
+        set.add(String(row.slot_code ?? '').toUpperCase());
+        map.set(vid, set);
+      }
+      const counts: Record<string, number> = {};
+      for (const [vid, set] of map.entries()) {
+        counts[vid] = set.size;
+      }
+      return counts;
+    },
+  });
+}
+
 export function useDailyStock(depotId: string | null) {
   return useQuery({
     queryKey: ['daily-stock', depotId],
