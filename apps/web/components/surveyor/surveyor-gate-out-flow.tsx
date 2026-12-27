@@ -17,7 +17,6 @@ import {
 import { waitForOutboxResult } from '@/components/billing/outbox-wait';
 import { LiveCameraModal } from '@/components/gate/camera-photo-studio';
 import {
-  GateOutEightAngleCompare,
   GateOutPhotoCaptureGrid,
   pickGateInAndOutPhotos,
   type LocalGateOutPhoto,
@@ -48,8 +47,7 @@ const STEP_LABELS = [
   '2. FIFO Box',
   '3. Checks',
   '4. 8 Photos',
-  '5. Compare',
-  '6. Release',
+  '5. Release',
 ] as const;
 
 interface SurveyorGateOutFlowProps {
@@ -110,7 +108,6 @@ export function SurveyorGateOutFlow({
   const [submitting, setSubmitting] = useState(false);
   const [submitNote, setSubmitNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
   const [done, setDone] = useState<DoneState | null>(null);
 
   const createdUrlsRef = useRef<string[]>([]);
@@ -551,7 +548,7 @@ export function SurveyorGateOutFlow({
 
   return (
     <div className="space-y-3 text-xs">
-      {/* Compact 6-Step Pill Bar */}
+      {/* Compact 5-Step Pill Bar */}
       <div className="flex gap-1 overflow-x-auto pb-1">
         {STEP_LABELS.map((lbl, idx) => (
           <button
@@ -806,45 +803,16 @@ export function SurveyorGateOutFlow({
                 onClick={() => setStep(5)}
                 className="h-11 rounded-xl bg-[#E88B2A] font-bold text-[#0A1628]"
               >
-                Next: 8-Angle Compare →
-              </button>
-            </div>
-          </>
-        )}
-
-        {/* STEP 5 — 8-Angle Compare (Gate-In vs Gate-Out) */}
-        {step === 5 && selectedBox && (
-          <>
-            <div className="text-sm font-bold">5. 8-Angle Compare (In vs Out)</div>
-            <GateOutEightAngleCompare
-              compact
-              remotePhotos={remotePhotos}
-              localOutPhotos={localOutPhotos}
-              onLightbox={setLightbox}
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setStep(4)}
-                className="h-11 rounded-xl border border-slate-300 font-semibold"
-              >
-                ← Retake Photos
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(6)}
-                className="h-11 rounded-xl bg-[#E88B2A] font-bold text-[#0A1628]"
-              >
                 Next: Release &amp; Invoice →
               </button>
             </div>
           </>
         )}
 
-        {/* STEP 6 — Release & Invoicing / Send to Desk */}
-        {step === 6 && selectedBox && (
+        {/* STEP 5 — Release & Invoicing / Send to Desk */}
+        {step === 5 && selectedBox && (
           <>
-            <div className="text-sm font-bold">6. Release &amp; Invoicing</div>
+            <div className="text-sm font-bold">5. Release &amp; Invoicing</div>
             <div className="space-y-1 rounded-xl border border-[#E2DBD0] bg-[#F9F7F3] p-3 text-[11px]">
               <div className="flex justify-between">
                 <span className="text-slate-500">Container</span>
@@ -906,10 +874,10 @@ export function SurveyorGateOutFlow({
 
             <button
               type="button"
-              onClick={() => setStep(5)}
+              onClick={() => setStep(4)}
               className="h-10 w-full rounded-xl border border-slate-300 font-semibold"
             >
-              ← Back to 8-Angle Compare
+              ← Back to Gate-Out Photos
             </button>
           </>
         )}
@@ -936,24 +904,6 @@ export function SurveyorGateOutFlow({
           else setCameraTarget(null);
         }}
       />
-
-      {lightbox && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3"
-          onClick={() => setLightbox(null)}
-        >
-          <div className="max-h-[90vh] max-w-full overflow-hidden rounded-xl bg-slate-900 p-2" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold text-white">
-              <span>{lightbox.label}</span>
-              <button type="button" onClick={() => setLightbox(null)} className="rounded bg-white/15 px-2 py-0.5">
-                Close ✕
-              </button>
-            </div>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={lightbox.url} alt={lightbox.label} className="max-h-[78vh] w-auto rounded object-contain" />
-          </div>
-        </div>
-      )}
     </div>
   );
 }

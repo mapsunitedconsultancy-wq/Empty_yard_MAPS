@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import { LiveCameraModal } from '@/components/gate/camera-photo-studio';
 import {
-  GateOutEightAngleCompare,
   GateOutPhotoCaptureGrid,
   pickGateInAndOutPhotos,
   type LocalGateOutPhoto,
@@ -66,8 +65,7 @@ const STEP_LABELS = [
   '2. Pick Container (FIFO)',
   '3. Checks & Slot',
   '4. Gate-Out Photos (8)',
-  '5. 8-Angle Compare',
-  '6. Release & Invoice',
+  '5. Release & Invoice',
 ] as const;
 
 async function waitForOutboxResult(id: string, timeoutMs = 15_000): Promise<OutboxRow | null> {
@@ -159,7 +157,6 @@ function GateOutContent() {
   const [appointmentSlot, setAppointmentSlot] = useState<string>(APPOINTMENT_SLOTS[2]);
   const [searchQuery, setSearchQuery] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'ready' | 'ro' | 'other'>('all');
-  const [lightboxPhoto, setLightboxPhoto] = useState<{ url: string; label: string } | null>(null);
   const [chargesExpanded, setChargesExpanded] = useState(true);
   const [paymentMode, setPaymentMode] = useState<'line' | 'upi' | 'cash' | 'card'>('line');
   const [paymentRef, setPaymentRef] = useState('');
@@ -1570,49 +1567,17 @@ function GateOutContent() {
                       onClick={() => setStep(5)}
                       className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
                     >
-                      Compare 8 Angles →
-                    </button>
-                  </div>
-                </>
-              )}
-
-              {/* STEP 5 — 8-Angle Compare (Real Signed Gate-In vs Gate-Out Photos) */}
-              {step === 5 && (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold">
-                      5. Compare All 8 Angles (Gate-In vs Gate-Out)
-                    </h2>
-                  </div>
-                  <GateOutEightAngleCompare
-                    remotePhotos={realPhotos}
-                    localOutPhotos={localOutPhotos}
-                    onLightbox={setLightboxPhoto}
-                  />
-                  <div className="flex justify-between pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setStep(4)}
-                      className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
-                    >
-                      ← Back to Photos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStep(6)}
-                      className="rounded-lg bg-[#E88B2A] px-4 py-2 font-semibold text-[#0A1628]"
-                    >
                       Review Charges &amp; Release →
                     </button>
                   </div>
                 </>
               )}
 
-              {/* STEP 6 — Release, LOLO Fee & Charges Invoice Preview */}
-              {step === 6 && (
+              {/* STEP 5 — Release, LOLO Fee & Charges Invoice Preview */}
+              {step === 5 && (
                 <>
                   <h2 className="text-base font-semibold">
-                    6. Release, LOLO Fee &amp; Container Charges Invoice
+                    5. Release, LOLO Fee &amp; Container Charges Invoice
                   </h2>
                   <p className="text-slate-600 dark:text-slate-300">
                     Releasing{' '}
@@ -1829,10 +1794,10 @@ function GateOutContent() {
                   <div className="flex flex-wrap justify-between gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={() => setStep(5)}
+                      onClick={() => setStep(4)}
                       className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
                     >
-                      ← Back
+                      ← Back to Photos
                     </button>
                     <button
                       type="button"
@@ -1955,35 +1920,6 @@ function GateOutContent() {
           else setCameraTarget(null);
         }}
       />
-
-      {lightboxPhoto && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setLightboxPhoto(null)}
-        >
-          <div
-            className="relative max-h-[90vh] max-w-3xl overflow-hidden rounded-xl bg-slate-900 p-2 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-2 flex items-center justify-between px-2 text-xs font-semibold text-white">
-              <span>{lightboxPhoto.label}</span>
-              <button
-                type="button"
-                onClick={() => setLightboxPhoto(null)}
-                className="rounded bg-white/15 px-2 py-1 hover:bg-white/25"
-              >
-                Close ✕
-              </button>
-            </div>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={lightboxPhoto.url}
-              alt={lightboxPhoto.label}
-              className="max-h-[80vh] w-auto rounded-lg object-contain"
-            />
-          </div>
-        </div>
-      )}
     </div>
   );
 }

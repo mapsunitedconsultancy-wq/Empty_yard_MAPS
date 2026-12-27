@@ -2108,7 +2108,7 @@ export default function SurveyorPwaPage() {
           </div>
         )}
 
-        {/* FULL 6-STEP GATE-OUT FLOW (RO -> FIFO -> Checks -> 8 Photos -> 8-Angle Compare -> Release/Send to Desk) */}
+        {/* FULL 5-STEP GATE-OUT FLOW (RO -> FIFO -> Checks -> 8 Gate-Out Photos -> Release/Send to Desk) */}
         {screen === 'gate-out' && (
           <SurveyorGateOutFlow
             depotId={activeDepotId}
@@ -2702,7 +2702,7 @@ export default function SurveyorPwaPage() {
                   onClick={() => setDrawerOpen(false)}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
                 >
-                  <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (6-Step)
+                  <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (5-Step)
                 </Link>
                 <Link
                   href="/map"
