@@ -48,6 +48,8 @@ import {
 } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import { LiveSyncStatusPill } from '@/components/sync-status-pill';
+import { AlertsApprovalsBell } from '@/components/layout/alerts-approvals-bell';
+import { LivePcClock } from '@/components/layout/live-clock';
 import { isPathAllowedForRole, isSurveyorOnlyRole } from '@/lib/domain/roles';
 import { cn } from '@/lib/utils';
 
@@ -407,6 +409,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </kbd>
             </button>
 
+            <LivePcClock className="hidden sm:inline-flex" />
+
             <LiveSyncStatusPill className="hidden sm:inline-flex" />
 
             {!surveyorOnly && (
@@ -486,6 +490,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
+
+            <AlertsApprovalsBell />
 
             <Link
               href={surveyorOnly ? '/surveyor' : '/gate-in'}
