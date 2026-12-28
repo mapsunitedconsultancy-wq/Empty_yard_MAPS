@@ -4,16 +4,17 @@ import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, FileText, KeyRound, Map, Save, ShieldCheck, Smartphone, Upload, UserPlus } from 'lucide-react';
+import { CheckCircle2, FileText, KeyRound, Lock, Map, Save, ShieldCheck, Smartphone, Upload, UserPlus } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import { ReleaseLetterSettingsCard } from '@/components/settings/release-letter-settings-card';
+import { SecuritySettingsCard } from '@/components/settings/security-settings-card';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useSettingsData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { syncSend } from '@/lib/sync';
 
-type SettingsTab = 'company' | 'release-letter' | 'layouts' | 'devices' | 'roles';
+type SettingsTab = 'company' | 'release-letter' | 'layouts' | 'devices' | 'roles' | 'security';
 
 function SettingsInner() {
   const searchParams = useSearchParams();
@@ -27,7 +28,8 @@ function SettingsInner() {
     initialTab === 'roles' ||
       initialTab === 'devices' ||
       initialTab === 'layouts' ||
-      initialTab === 'release-letter'
+      initialTab === 'release-letter' ||
+      initialTab === 'security'
       ? initialTab
       : 'company'
   );
@@ -286,6 +288,7 @@ function SettingsInner() {
           { key: 'layouts', label: `Yard Layouts (${layouts.length})`, icon: Map },
           { key: 'devices', label: `Devices & Blocks (${devices.length})`, icon: Smartphone },
           { key: 'roles', label: `Users & Roles (${members.length})`, icon: ShieldCheck },
+          { key: 'security', label: 'Security', icon: Lock },
         ] as const).map((t) => {
           const Icon = t.icon;
           return (
@@ -370,6 +373,10 @@ function SettingsInner() {
           initialRaw={depot.settings?.release_letter}
           onSaved={(msg) => setNote(msg)}
         />
+      )}
+
+      {tab === 'security' && (
+        <SecuritySettingsCard onSaved={(msg) => setNote(msg)} />
       )}
 
       {tab === 'layouts' && (

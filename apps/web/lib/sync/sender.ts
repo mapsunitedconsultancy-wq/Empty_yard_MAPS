@@ -342,16 +342,24 @@ export async function dismissOutboxCommand(id: string): Promise<void> {
   await notifyStatus();
 }
 
-/** Reset a failed local photo upload so it retries on the next drain. */
+/** Reset a failed local photo upload so it retries immediately (and flushes photo.attach). */
 export async function retryFailedPhotoUpload(photoId: string): Promise<void> {
   const db = getSyncDb();
   await db.uploads.update(photoId, {
     state: 'saved',
+    attempts: 0,
+    hold_attach_until_release: false,
     next_try_at: 0,
     last_error: undefined,
   });
   await notifyStatus();
-  void drain();
+  if (!activeTransport) return;
+  await drain();
+  if (uploadDrainHook) {
+    await uploadDrainHook();
+    await drain();
+  }
+  await notifyStatus();
 }
 
 /** Remove a failed/queued local photo upload from this device queue. */
@@ -374,6 +382,7 @@ export async function getSyncQueueDetails(): Promise<SyncQueueDetails> {
   const pendingUploads: UploadQueueSummary[] = pendingUploadsRaw.map((row) => {
     const rest: Record<string, unknown> = { ...row };
     delete rest.blob;
+    delete rest.blob_bytes;
     delete rest.thumb;
     return rest as UploadQueueSummary;
   });
@@ -386,12 +395,22 @@ export async function getSyncQueueDetails(): Promise<SyncQueueDetails> {
   };
 }
 
-/** Manual sync trigger: reconcile stuck photo rows, drain commands, then drain uploads. */
+/** Manual sync trigger: release held/failed photos, drain commands, upload photos, then drain photo.attach. */
 export async function triggerManualSync(): Promise<void> {
+  const db = getSyncDb();
+  const waitingRows = await db.uploads.where('state').anyOf('saved', 'failed').toArray();
+  for (const row of waitingRows) {
+    await db.uploads.update(row.photo_id, {
+      hold_attach_until_release: false,
+      next_try_at: 0,
+      ...(row.state === 'failed' ? { attempts: 0, state: 'saved', last_error: undefined } : {}),
+    });
+  }
   await reconcileAppliedPhotoUploads();
   await drain();
   if (uploadDrainHook) {
     await uploadDrainHook();
+    await drain();
   }
   await notifyStatus();
 }
@@ -573,6 +592,7 @@ export async function drain(): Promise<void> {
         ) {
           await db.uploads.update(head.payload.photo_id, {
             state: 'failed',
+            storage_uploaded: false,
             next_try_at: Date.now() + 5_000,
             last_error: data.message ?? data.code,
           });
@@ -603,7 +623,10 @@ export async function drain(): Promise<void> {
   });
 }
 
-/** Reconcile any upload rows stuck in 'uploaded' whose photo.attach command already applied. */
+/**
+ * Reconcile upload rows stuck in 'uploaded' whose photo.attach already applied,
+ * and release any orphaned held/saved rows older than 2 minutes so iPhone photos never stall forever.
+ */
 async function reconcileAppliedPhotoUploads(): Promise<void> {
   const db = getSyncDb();
   const stuck = await db.uploads.where('state').equals('uploaded').toArray();
@@ -614,6 +637,21 @@ async function reconcileAppliedPhotoUploads(): Promise<void> {
       await db.uploads.update(row.photo_id, {
         state: 'attached',
         last_error: undefined,
+      });
+    }
+  }
+
+  const cutoffMs = Date.now() - 2 * 60_000;
+  const heldRows = await db.uploads.where('state').anyOf('saved', 'failed').toArray();
+  for (const row of heldRows) {
+    const takenMs = new Date(row.taken_at).getTime();
+    const isOld = Number.isNaN(takenMs) || takenMs <= cutoffMs;
+    const isHeld =
+      Boolean(row.hold_attach_until_release) || row.next_try_at > Date.now() + 60_000;
+    if (isOld && isHeld) {
+      await db.uploads.update(row.photo_id, {
+        hold_attach_until_release: false,
+        next_try_at: 0,
       });
     }
   }

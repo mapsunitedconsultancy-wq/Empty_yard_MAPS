@@ -616,9 +616,7 @@ export default function SurveyorPwaPage() {
         }));
         showToast('ok', `${input.slotLabel} saved (${Math.round(res.bytes / 1024)} KB)`);
       }
-      if (input.stage === 'ADDED_LATER' || Boolean(effectiveVisitId)) {
-        void drainPhotoUploads();
-      }
+      void drainPhotoUploads();
     } catch (err) {
       showToast('err', err instanceof Error ? err.message : 'Could not save photo.');
     }
@@ -675,7 +673,7 @@ export default function SurveyorPwaPage() {
           { depotId: activeDepotId }
         );
 
-        const row = await waitForOutboxResult(arrivalCmdId, 5_000);
+        const row = await waitForOutboxResult(arrivalCmdId, 15_000);
         if (row?.state === 'needs_attention' || row?.state === 'rejected') {
           showToast('err', row.last_error ?? 'Truck arrival rejected.');
           return;
@@ -720,7 +718,7 @@ export default function SurveyorPwaPage() {
       );
 
       setSubmitStage('Saving survey…');
-      const surveyRow = await waitForOutboxResult(surveyCmdId, 6_000);
+      const surveyRow = await waitForOutboxResult(surveyCmdId, 15_000);
       if (surveyRow?.state === 'needs_attention' || surveyRow?.state === 'rejected') {
         showToast('err', surveyRow.last_error ?? 'Survey submission was rejected.');
         return;
@@ -737,9 +735,16 @@ export default function SurveyorPwaPage() {
       // Flush all captured photos + photo.attach commands before showing completion
       // so the Desk sees every angle (8/8) immediately.
       const photoCount = Object.keys(capturedPhotos).length;
+      let photoSync = { uploaded: 0, failed: 0, total: photoCount };
       if (photoCount > 0) {
         setSubmitStage(`Syncing ${photoCount} photo(s) to Desk…`);
-        await waitForSurveyPhotosSynced(surveyId, { timeoutMs: 20_000 });
+        photoSync = await waitForSurveyPhotosSynced(surveyId, { timeoutMs: 30_000 });
+        if (photoSync.uploaded < photoCount) {
+          showToast(
+            'err',
+            `${photoSync.uploaded}/${photoCount} photos synced — ${photoCount - photoSync.uploaded} still retrying.`
+          );
+        }
       }
 
       let gatePassNo: string | null = null;
@@ -804,7 +809,14 @@ export default function SurveyorPwaPage() {
         surveyType: opts.quick ? 'quick' : 'full',
         visitId: activeVisitId,
         timestampIso: new Date().toISOString(),
-        syncedLabel: serverSurveyNo ? 'Uploaded' : activeVisitId ? 'Uploading…' : 'Saved offline — will sync',
+        syncedLabel:
+          photoCount > 0 && photoSync.uploaded < photoCount
+            ? `${photoSync.uploaded}/${photoCount} photos synced — ${photoCount - photoSync.uploaded} retrying`
+            : serverSurveyNo
+              ? 'Uploaded'
+              : activeVisitId
+                ? 'Uploading…'
+                : 'Saved offline — will sync',
         sentToDesk: sendToDesk || !targetSlot,
         gatePassNo,
         eirNo,
