@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
   Droplets,
@@ -18,24 +19,56 @@ import { GradeChip, StatusChip } from '@/components/ui/status-chip';
 import { useDailyStock, useWashData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
 import { formatContainerNo } from '@/lib/domain/iso6346';
+import { formatLineDisplayName } from '@/lib/domain/lines';
 import { formatInrFromPaise } from '@/lib/domain/money';
-import { syncSend } from '@/lib/sync';
+import { drain, getSyncDb, syncSend } from '@/lib/sync';
+
+const INELIGIBLE_WASH_STATUSES = new Set([
+  'In wash',
+  'Out',
+  'Cancelled',
+  'On hold',
+  'Under repair',
+  'At gate out',
+  'Pre-advised',
+  'At gate',
+]);
+
+async function waitForCommandOutcome(cmdId: string, timeoutMs = 8000) {
+  const db = getSyncDb();
+  const deadline = Date.now() + timeoutMs;
+  let outcome = await db.outbox.get(cmdId);
+  while (
+    outcome &&
+    outcome.state !== 'applied' &&
+    outcome.state !== 'rejected' &&
+    outcome.state !== 'needs_attention' &&
+    Date.now() < deadline
+  ) {
+    await new Promise((r) => setTimeout(r, 200));
+    outcome = await db.outbox.get(cmdId);
+  }
+  return outcome;
+}
 
 export default function WashingPage() {
   const { activeDepotId } = useDepotSession();
+  const queryClient = useQueryClient();
   const washQuery = useWashData(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
 
   const [showDrawer, setShowDrawer] = useState(false);
   const [visitId, setVisitId] = useState('');
+  const [containerSearch, setContainerSearch] = useState('');
   const [washType, setWashType] = useState('');
   const [search, setSearch] = useState('');
   const [note, setNote] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const jobs = washQuery.data?.jobs ?? [];
-  const types = washQuery.data?.washTypes ?? [];
-  const stock = stockQuery.data ?? [];
+  const jobs = useMemo(() => washQuery.data?.jobs ?? [], [washQuery.data?.jobs]);
+  const types = useMemo(() => washQuery.data?.washTypes ?? [], [washQuery.data?.washTypes]);
+  const stock = useMemo(() => stockQuery.data ?? [], [stockQuery.data]);
 
   const stockByVisit = useMemo(() => {
     const map = new Map<string, (typeof stock)[number]>();
@@ -48,15 +81,36 @@ export default function WashingPage() {
     [jobs]
   );
 
-  const eligible = useMemo(
-    () =>
-      stock.filter(
+  const eligible = useMemo(() => {
+    return stock
+      .filter(
         (b) =>
           !activeWashVisitIds.has(b.visit_id) &&
-          ['Awaiting wash', 'Surveyed', 'Available', 'In stack'].includes(b.status)
-      ),
-    [stock, activeWashVisitIds]
-  );
+          !INELIGIBLE_WASH_STATUSES.has(b.status)
+      )
+      .sort((a, b) => {
+        const aPriority = a.status === 'Awaiting wash' || a.cleanliness === 'needs_wash' ? 0 : 1;
+        const bPriority = b.status === 'Awaiting wash' || b.cleanliness === 'needs_wash' ? 0 : 1;
+        if (aPriority !== bPriority) return aPriority - bPriority;
+        return a.container_no.localeCompare(b.container_no);
+      });
+  }, [stock, activeWashVisitIds]);
+
+  const filteredEligible = useMemo(() => {
+    const cq = containerSearch.trim().toLowerCase();
+    if (!cq) return eligible;
+    return eligible.filter((b) => {
+      const line = formatLineDisplayName(b.owner_name).toLowerCase();
+      return (
+        b.container_no.toLowerCase().includes(cq) ||
+        line.includes(cq) ||
+        (b.iso_code ?? '').toLowerCase().includes(cq) ||
+        (b.type_group ?? '').toLowerCase().includes(cq) ||
+        (b.slot_code ?? '').toLowerCase().includes(cq) ||
+        b.status.toLowerCase().includes(cq)
+      );
+    });
+  }, [eligible, containerSearch]);
 
   const selectedWashType = washType || types[0]?.code || '';
 
@@ -70,7 +124,11 @@ export default function WashingPage() {
             !activeWashVisitIds.has(b.visit_id) &&
             (b.status === 'Awaiting wash' || b.cleanliness === 'needs_wash')
         )
-        .filter((b) => !q || b.container_no.toLowerCase().includes(q) || (b.owner_name ?? '').toLowerCase().includes(q)),
+        .filter((b) => {
+          if (!q) return true;
+          const line = formatLineDisplayName(b.owner_name).toLowerCase();
+          return b.container_no.toLowerCase().includes(q) || line.includes(q);
+        }),
     [stock, activeWashVisitIds, q]
   );
 
@@ -98,15 +156,39 @@ export default function WashingPage() {
     [jobs, q]
   );
 
+  function refreshWashQueries() {
+    if (!activeDepotId) return;
+    void queryClient.invalidateQueries({ queryKey: ['wash-data', activeDepotId] });
+    void queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] });
+  }
+
   async function handleStart(e: FormEvent) {
     e.preventDefault();
     if (!activeDepotId || !visitId || !selectedWashType) return;
+    setErrorMsg(null);
+    setNote(null);
     setBusyId('new');
     try {
-      await syncSend('wash.start', { visit_id: visitId, wash_type_code: selectedWashType }, { depotId: activeDepotId });
+      const cmdId = await syncSend(
+        'wash.start',
+        { visit_id: visitId, wash_type_code: selectedWashType },
+        { depotId: activeDepotId }
+      );
+      void drain();
+      const outcome = await waitForCommandOutcome(cmdId);
+      if (outcome?.state === 'rejected' || outcome?.state === 'needs_attention') {
+        setErrorMsg(outcome.last_error ?? 'Could not start wash job.');
+        return;
+      }
       setVisitId('');
+      setContainerSearch('');
       setShowDrawer(false);
-      setNote('Wash job started on device — syncing to Supabase.');
+      refreshWashQueries();
+      setNote(
+        outcome?.state === 'applied'
+          ? 'Wash job started and saved in Supabase.'
+          : 'Wash job queued on device — syncing to Supabase.'
+      );
     } finally {
       setBusyId(null);
     }
@@ -118,10 +200,27 @@ export default function WashingPage() {
       setShowDrawer(true);
       return;
     }
+    setErrorMsg(null);
+    setNote(null);
     setBusyId(targetVisitId);
     try {
-      await syncSend('wash.start', { visit_id: targetVisitId, wash_type_code: selectedWashType }, { depotId: activeDepotId });
-      setNote('Wash job moved to In Wash Bay.');
+      const cmdId = await syncSend(
+        'wash.start',
+        { visit_id: targetVisitId, wash_type_code: selectedWashType },
+        { depotId: activeDepotId }
+      );
+      void drain();
+      const outcome = await waitForCommandOutcome(cmdId);
+      if (outcome?.state === 'rejected' || outcome?.state === 'needs_attention') {
+        setErrorMsg(outcome.last_error ?? 'Could not move container to Wash Bay.');
+        return;
+      }
+      refreshWashQueries();
+      setNote(
+        outcome?.state === 'applied'
+          ? 'Wash job moved to In Wash Bay.'
+          : 'Wash job queued — syncing to Supabase.'
+      );
     } finally {
       setBusyId(null);
     }
@@ -129,10 +228,23 @@ export default function WashingPage() {
 
   async function handleDone(id: string) {
     if (!activeDepotId) return;
+    setErrorMsg(null);
+    setNote(null);
     setBusyId(id);
     try {
-      await syncSend('wash.done', { wash_job_id: id }, { depotId: activeDepotId });
-      setNote('Wash completion queued (auto-issues CC certificate & grade upgrade).');
+      const cmdId = await syncSend('wash.done', { wash_job_id: id }, { depotId: activeDepotId });
+      void drain();
+      const outcome = await waitForCommandOutcome(cmdId);
+      if (outcome?.state === 'rejected' || outcome?.state === 'needs_attention') {
+        setErrorMsg(outcome.last_error ?? 'Could not complete wash job.');
+        return;
+      }
+      refreshWashQueries();
+      setNote(
+        outcome?.state === 'applied'
+          ? 'Wash completed — CC certificate issued & grade updated.'
+          : 'Wash completion queued (auto-issues CC certificate & grade upgrade).'
+      );
     } finally {
       setBusyId(null);
     }
@@ -140,10 +252,23 @@ export default function WashingPage() {
 
   async function handleCancel(id: string) {
     if (!activeDepotId) return;
+    setErrorMsg(null);
+    setNote(null);
     setBusyId(id);
     try {
-      await syncSend('wash.cancel', { wash_job_id: id }, { depotId: activeDepotId });
-      setNote('Wash cancellation queued.');
+      const cmdId = await syncSend('wash.cancel', { wash_job_id: id }, { depotId: activeDepotId });
+      void drain();
+      const outcome = await waitForCommandOutcome(cmdId);
+      if (outcome?.state === 'rejected' || outcome?.state === 'needs_attention') {
+        setErrorMsg(outcome.last_error ?? 'Could not cancel wash job.');
+        return;
+      }
+      refreshWashQueries();
+      setNote(
+        outcome?.state === 'applied'
+          ? 'Wash job cancelled.'
+          : 'Wash cancellation queued.'
+      );
     } finally {
       setBusyId(null);
     }
@@ -153,6 +278,14 @@ export default function WashingPage() {
   if (washQuery.error) {
     return <ErrorBanner message="Unable to load wash bay data." onRetry={() => void washQuery.refetch()} />;
   }
+
+  const containerPlaceholder = stockQuery.isLoading
+    ? 'Loading in-yard containers...'
+    : eligible.length === 0
+      ? 'No eligible in-yard containers in yard'
+      : filteredEligible.length === 0
+        ? 'No matching in-yard containers'
+        : `Select in-yard container (${filteredEligible.length} available)`;
 
   return (
     <div className="space-y-4">
@@ -193,41 +326,77 @@ export default function WashingPage() {
         </div>
       </div>
 
+      {stockQuery.error && (
+        <ErrorBanner
+          message="Unable to load in-yard containers from Supabase."
+          onRetry={() => void stockQuery.refetch()}
+        />
+      )}
+
+      {errorMsg && (
+        <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-red-700 hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {note && (
         <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
           <span>{note}</span>
-          <button type="button" onClick={() => setNote(null)} className="text-emerald-700 hover:underline">Dismiss</button>
+          <button type="button" onClick={() => setNote(null)} className="text-emerald-700 hover:underline">
+            Dismiss
+          </button>
         </div>
       )}
 
       {showDrawer && (
         <form
           onSubmit={handleStart}
-          className="grid grid-cols-1 gap-3 rounded-xl border border-[#E88B2A]/40 bg-white p-4 shadow-sm sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-900"
+          className="grid grid-cols-1 gap-3 rounded-xl border border-[#E88B2A]/40 bg-white p-4 shadow-sm sm:grid-cols-12 dark:border-slate-800 dark:bg-slate-900"
         >
-          <div className="sm:col-span-3 flex items-center justify-between">
+          <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#0A1628] dark:text-slate-100">
               <Droplets className="h-4 w-4 text-[#E88B2A]" /> New Wash Job
             </div>
+            <span className="text-[11px] text-slate-500">
+              Live from Supabase · {eligible.length} eligible in-yard container{eligible.length === 1 ? '' : 's'}
+            </span>
           </div>
+
+          <div className="relative sm:col-span-3">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={containerSearch}
+              onChange={(e) => setContainerSearch(e.target.value)}
+              placeholder="Search box, line, slot..."
+              className="h-10 w-full rounded-lg border border-[#E2DBD0] bg-white pr-2.5 pl-8 text-xs dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+
           <select
             required
             value={visitId}
             onChange={(e) => setVisitId(e.target.value)}
-            className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+            disabled={stockQuery.isLoading || filteredEligible.length === 0}
+            className="font-mono-code h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs disabled:opacity-60 sm:col-span-4 dark:border-slate-700 dark:bg-slate-800"
           >
-            <option value="">Select in-yard container</option>
-            {eligible.map((b) => (
+            <option value="">{containerPlaceholder}</option>
+            {filteredEligible.map((b) => (
               <option key={b.visit_id} value={b.visit_id}>
-                {formatContainerNo(b.container_no)} · {b.iso_code || b.type_group || '—'} · Grade {b.grade ?? '—'} ({b.status})
+                {`${formatContainerNo(b.container_no)} · ${formatLineDisplayName(b.owner_name) || '—'} · ${b.iso_code || b.type_group || '—'} · ${b.slot_code ?? '—'} · Grade ${b.grade ?? '—'} (${b.status})`}
               </option>
             ))}
           </select>
+
           <select
             required
             value={selectedWashType}
             onChange={(e) => setWashType(e.target.value)}
-            className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+            disabled={types.length === 0}
+            className="h-10 rounded-lg border border-[#E2DBD0] bg-white px-2.5 text-xs disabled:opacity-60 sm:col-span-3 dark:border-slate-700 dark:bg-slate-800"
           >
             {types.length === 0 ? (
               <option value="">No wash types configured in Masters</option>
@@ -240,13 +409,24 @@ export default function WashingPage() {
               ))
             )}
           </select>
+
           <button
             type="submit"
-            disabled={busyId === 'new' || types.length === 0}
-            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 text-xs font-semibold text-[#0A1628] disabled:opacity-50"
+            disabled={busyId === 'new' || !visitId || types.length === 0}
+            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-[#E88B2A] px-4 text-xs font-semibold text-[#0A1628] disabled:opacity-50 sm:col-span-2"
           >
             <Droplets className="h-3.5 w-3.5" /> Start Wash
           </button>
+
+          {types.length === 0 && (
+            <div className="sm:col-span-12 text-[11px] text-amber-700">
+              No active wash types found in Supabase for this depot.{' '}
+              <Link href="/masters" className="font-semibold underline hover:text-amber-900">
+                Configure wash types in Masters
+              </Link>
+              .
+            </div>
+          )}
         </form>
       )}
 
@@ -283,7 +463,7 @@ export default function WashingPage() {
                     <div>
                       <div className="font-mono-code text-xs font-bold">{formatContainerNo(b.container_no)}</div>
                       <div className="text-[11px] text-slate-500">
-                        {b.owner_name || '—'} · {b.iso_code || b.type_group || '—'}
+                        {formatLineDisplayName(b.owner_name) || '—'} · {b.iso_code || b.type_group || '—'}
                       </div>
                     </div>
                     <GradeChip grade={b.grade} />

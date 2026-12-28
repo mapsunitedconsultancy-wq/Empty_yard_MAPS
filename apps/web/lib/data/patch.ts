@@ -128,6 +128,12 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['masters-version', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['tariffs-data', depotId] });
       break;
+    case 'wash.changed':
+      void queryClient.invalidateQueries({ queryKey: ['wash-data', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
+      break;
     case 'estimate.changed':
     case 'estimate.priced':
     case 'estimate.decided':
