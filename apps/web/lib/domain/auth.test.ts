@@ -5,9 +5,11 @@ import {
   calculateGstinCheckDigit,
   evaluatePasswordStrength,
   formatDisplayLoginId,
+  isSyntheticStaffEmail,
   normalizeLoginIdToEmail,
   validateEmail,
   validateGstin,
+  validateOtpToken,
   validatePan,
   validatePhoneIN,
 } from './auth';
@@ -60,5 +62,26 @@ describe('auth login ID helpers', () => {
 
     expect(MTR_OPTIONS[0]?.name).toBe('Ocean Gate');
     expect(MTR_OPTIONS[0]?.stateCode).toBe('24');
+  });
+
+  it('detects synthetic local staff emails and validates 6/8-digit OTP tokens', () => {
+    expect(isSyntheticStaffEmail(`dinesh@${LOCAL_LOGIN_DOMAIN}`)).toBe(true);
+    expect(isSyntheticStaffEmail(`  SURVEYOR_01@${LOCAL_LOGIN_DOMAIN.toUpperCase()} `)).toBe(true);
+    expect(isSyntheticStaffEmail('admin@oceangate.in')).toBe(false);
+    expect(isSyntheticStaffEmail(null)).toBe(false);
+
+    expect(validateOtpToken('123456')).toEqual({
+      valid: true,
+      token: '123456',
+      message: 'Valid OTP code',
+    });
+    expect(validateOtpToken('1234-5678')).toEqual({
+      valid: true,
+      token: '12345678',
+      message: 'Valid OTP code',
+    });
+    expect(validateOtpToken('12345').valid).toBe(false);
+    expect(validateOtpToken('1234567').valid).toBe(false);
+    expect(validateOtpToken('').valid).toBe(false);
   });
 });

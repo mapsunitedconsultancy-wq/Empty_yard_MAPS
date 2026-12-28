@@ -682,9 +682,7 @@ function GateInContent() {
         });
       }
       setPhotosSkippedLater(false);
-      if (visitId) {
-        void drainPhotoUploads();
-      }
+      void drainPhotoUploads();
     } catch (err) {
       setPhotoErr(err instanceof Error ? err.message : 'Could not save photo.');
     }

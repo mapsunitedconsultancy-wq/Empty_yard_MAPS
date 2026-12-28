@@ -30,6 +30,29 @@ export function formatDisplayLoginId(email: string): string {
   return trimmed;
 }
 
+/** True when the email is a synthetic local staff ID with no real email inbox. */
+export function isSyntheticStaffEmail(email: string | null | undefined): boolean {
+  const trimmed = (email ?? '').trim().toLowerCase();
+  return Boolean(trimmed) && trimmed.endsWith(`@${LOCAL_LOGIN_DOMAIN}`);
+}
+
+/** Strip non-digits and validate a 6- or 8-digit Supabase email OTP token. */
+export function validateOtpToken(raw: string): {
+  valid: boolean;
+  token: string;
+  message: string;
+} {
+  const token = (raw ?? '').replace(/\D/g, '');
+  if (token.length !== 6 && token.length !== 8) {
+    return {
+      valid: false,
+      token,
+      message: 'Enter the complete 6-digit (or 8-digit) verification code sent to your email.',
+    };
+  }
+  return { valid: true, token, message: 'Valid OTP code' };
+}
+
 export interface MtrOption {
   code: string;
   name: string;

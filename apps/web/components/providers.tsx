@@ -237,8 +237,13 @@ function SessionSyncInner({
       if (!active) return;
       configurePhotoUploader({
         supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         getAccessToken: async () => {
           const { data } = await supabase.auth.getSession();
+          return data.session?.access_token ?? null;
+        },
+        refreshAccessToken: async () => {
+          const { data } = await supabase.auth.refreshSession();
           return data.session?.access_token ?? null;
         },
         onProgress: (payload) => {

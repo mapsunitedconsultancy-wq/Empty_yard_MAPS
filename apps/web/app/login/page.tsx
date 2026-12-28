@@ -23,6 +23,7 @@ import {
   evaluatePasswordStrength,
   normalizeLoginIdToEmail,
   validateEmail,
+  validateOtpToken,
 } from '@/lib/domain/auth';
 import { isSurveyorOnlyMemberships } from '@/lib/domain/roles';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
@@ -244,7 +245,9 @@ export default function LoginPage() {
     setResetLoading(true);
     try {
       const supabase = getSupabaseBrowserClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/login`,
+      });
       if (error) {
         setResetError(error.message || 'Could not send reset code.');
         return;
@@ -262,9 +265,9 @@ export default function LoginPage() {
   async function handleVerifyResetOtp(e: FormEvent) {
     e.preventDefault();
     setResetError(null);
-    const cleanToken = resetOtp.replace(/\D/g, '');
-    if (cleanToken.length !== 6 && cleanToken.length !== 8) {
-      setResetError('Enter the complete 6-digit (or 8-digit) verification code sent to your email.');
+    const check = validateOtpToken(resetOtp);
+    if (!check.valid) {
+      setResetError(check.message);
       return;
     }
 
@@ -273,13 +276,13 @@ export default function LoginPage() {
       const supabase = getSupabaseBrowserClient();
       let res = await supabase.auth.verifyOtp({
         email: forgotEmail.trim().toLowerCase(),
-        token: cleanToken,
+        token: check.token,
         type: 'recovery',
       });
       if (res.error) {
         const fallback = await supabase.auth.verifyOtp({
           email: forgotEmail.trim().toLowerCase(),
-          token: cleanToken,
+          token: check.token,
           type: 'email',
         });
         if (!fallback.error) res = fallback;

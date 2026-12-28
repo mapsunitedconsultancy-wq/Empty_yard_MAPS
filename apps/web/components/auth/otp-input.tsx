@@ -12,12 +12,14 @@ export function OtpInput({
   length = 6,
   autoFocus = true,
   disabled = false,
+  variant = 'dark',
 }: {
   value: string;
   onChange: (next: string) => void;
   length?: 6 | 8;
   autoFocus?: boolean;
   disabled?: boolean;
+  variant?: 'dark' | 'adaptive';
 }) {
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const displayLen: 6 | 8 = value.length > 6 ? 8 : length;
@@ -85,14 +87,25 @@ export function OtpInput({
       onKeyDown={(e) => handleKeyDown(idx, e)}
       onPaste={handlePaste}
       aria-label={`Verification code digit ${idx + 1}`}
-      className="font-mono-code h-12 w-10 rounded-xl border-2 border-[#21375B] bg-[#081220] text-center text-lg font-bold text-[#F4EFE6] shadow-inner transition-colors focus:border-[#E88B2A] focus:outline-none disabled:opacity-50 sm:h-14 sm:w-12 sm:text-xl"
+      className={
+        variant === 'adaptive'
+          ? 'font-mono-code h-12 w-10 rounded-xl border-2 border-[#D5CEC2] bg-white text-center text-lg font-bold text-[#0A1628] shadow-inner transition-colors focus:border-[#E88B2A] focus:outline-none disabled:opacity-50 sm:h-14 sm:w-12 sm:text-xl dark:border-slate-700 dark:bg-slate-800 dark:text-white'
+          : 'font-mono-code h-12 w-10 rounded-xl border-2 border-[#21375B] bg-[#081220] text-center text-lg font-bold text-[#F4EFE6] shadow-inner transition-colors focus:border-[#E88B2A] focus:outline-none disabled:opacity-50 sm:h-14 sm:w-12 sm:text-xl'
+      }
     />
   );
 
   return (
     <div className="flex items-center justify-center gap-1.5 sm:gap-2">
       {Array.from({ length: splitAt }, (_, i) => renderBox(i))}
-      <span className="px-0.5 text-lg font-bold text-[#6E6A64]" aria-hidden="true">
+      <span
+        className={
+          variant === 'adaptive'
+            ? 'px-0.5 text-lg font-bold text-slate-400 dark:text-slate-500'
+            : 'px-0.5 text-lg font-bold text-[#6E6A64]'
+        }
+        aria-hidden="true"
+      >
         -
       </span>
       {Array.from({ length: displayLen - splitAt }, (_, i) => renderBox(i + splitAt))}

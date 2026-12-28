@@ -15,7 +15,8 @@ export const THUMB_MAX_BYTES = 40 * 1024; // 40 KB
 export const PHOTO_WARN_UNSENT = 300;
 export const PHOTO_MAX_UNSENT = 1_000;
 const TUS_CHUNK_SIZE = 6 * 1024 * 1024; // Supabase requires 6 MB chunks
-const MAX_CONCURRENT_UPLOADS = 4;
+const MAX_CONCURRENT_UPLOADS = 2;
+const DEFAULT_STUCK_AGE_MS = 2 * 60_000; // 2 minutes
 
 export interface CapturePhotoInput {
   file: Blob;
@@ -47,23 +48,82 @@ export interface CapturePhotoOutput {
 
 export interface UploadWorkerConfig {
   supabaseUrl: string;
+  supabaseAnonKey?: string;
   getAccessToken: () => Promise<string | null>;
+  refreshAccessToken?: () => Promise<string | null>;
   onProgress?: (payload: { photo_id: string; slot_code: string; pct: number }) => void;
 }
 
 let activeUploads = 0;
 let workerConfig: UploadWorkerConfig | null = null;
+let preferDirectUploadForSession = false;
 
 export function configurePhotoUploader(config: UploadWorkerConfig): void {
   workerConfig = config;
 }
 
-export async function sha256Hex(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer();
+/** Reset internal uploader state strictly for unit tests. */
+export function resetPhotoUploaderForTests(): void {
+  activeUploads = 0;
+  workerConfig = null;
+  preferDirectUploadForSession = false;
+}
+
+export async function sha256Hex(blobOrBytes: Blob | ArrayBuffer): Promise<string> {
+  const buf = blobOrBytes instanceof ArrayBuffer ? blobOrBytes : await blobOrBytes.arrayBuffer();
   const digest = await crypto.subtle.digest('SHA-256', buf);
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+/**
+ * Copy JPEG bytes into a detached in-memory ArrayBuffer.
+ * Prevents iOS WebKit XHR/fetch failures caused by lazy IndexedDB-backed Blob handles.
+ */
+async function extractInMemoryJpegBytes(row: UploadRow): Promise<ArrayBuffer> {
+  if (row.blob_bytes && row.blob_bytes.byteLength > 0) {
+    const copy = new Uint8Array(row.blob_bytes.byteLength);
+    copy.set(new Uint8Array(row.blob_bytes));
+    return copy.buffer;
+  }
+
+  let raw: ArrayBuffer;
+  if (typeof row.blob.arrayBuffer === 'function') {
+    try {
+      raw = await row.blob.arrayBuffer();
+    } catch {
+      raw = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (reader.result instanceof ArrayBuffer) {
+            resolve(reader.result);
+          } else {
+            reject(new Error('Failed to read photo bytes from local storage.'));
+          }
+        };
+        reader.onerror = () => reject(reader.error ?? new Error('FileReader error reading photo.'));
+        reader.readAsArrayBuffer(row.blob);
+      });
+    }
+  } else {
+    raw = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer) {
+          resolve(reader.result);
+        } else {
+          reject(new Error('Failed to read photo bytes from local storage.'));
+        }
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('FileReader error reading photo.'));
+      reader.readAsArrayBuffer(row.blob);
+    });
+  }
+
+  const detached = new Uint8Array(raw.byteLength);
+  detached.set(new Uint8Array(raw));
+  return detached.buffer;
 }
 
 export function buildPhotoStoragePath(
@@ -216,7 +276,8 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
   thumbCanvas.width = 0;
   thumbCanvas.height = 0;
 
-  const sha256 = await sha256Hex(fullBlob);
+  const fullBytes = await fullBlob.arrayBuffer();
+  const sha256 = await sha256Hex(fullBytes);
   const storagePath = buildPhotoStoragePath(
     input.depotId,
     input.surveyId,
@@ -234,15 +295,18 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
     stage: input.stage ?? 'GATE_IN',
     taken_place: input.takenPlace ?? '',
     source: input.source ?? 'phone',
-    blob: fullBlob,
+    blob: new Blob([fullBytes], { type: 'image/jpeg' }),
+    blob_bytes: fullBytes,
     thumb: thumbBlob,
     sha256,
-    bytes: fullBlob.size,
+    bytes: fullBytes.byteLength,
     taken_at: takenAt.toISOString(),
     storage_path: storagePath,
     bytes_sent: 0,
+    storage_uploaded: false,
+    hold_attach_until_release: Boolean(input.holdUntilSubmit && !input.visitId),
     attempts: 0,
-    next_try_at: input.holdUntilSubmit ? Number.MAX_SAFE_INTEGER : 0,
+    next_try_at: 0,
     state: 'saved',
   };
 
@@ -252,25 +316,46 @@ export async function captureAndStorePhoto(input: CapturePhotoInput): Promise<Ca
     photoId,
     thumb: thumbBlob,
     sha256,
-    bytes: fullBlob.size,
+    bytes: fullBytes.byteLength,
     storagePath,
     warnQueueSize: unsentCount + 1 >= PHOTO_WARN_UNSENT,
   };
 }
 
-async function uploadOneViaTus(row: UploadRow, token: string, cfg: UploadWorkerConfig): Promise<void> {
+function isDuplicateStorageError(text: string): boolean {
+  const lower = text.toLowerCase();
+  return lower.includes('409') || lower.includes('duplicate') || lower.includes('already exists');
+}
+
+function isAuthErrorMessage(text: string): boolean {
+  return /\b(401|403)\b/.test(text) || /unauthorized|jwt expired|invalid jwt/i.test(text);
+}
+
+function isTusXhrTransportError(text: string): boolean {
+  return /xmlhttprequestprogressevent|response code:\s*n\/a|failed to create upload/i.test(text);
+}
+
+async function uploadOneViaTus(
+  row: UploadRow,
+  jpegBytes: ArrayBuffer,
+  token: string,
+  cfg: UploadWorkerConfig
+): Promise<void> {
   const tus = await import('tus-js-client');
+  const freshBlob = new Blob([jpegBytes], { type: 'image/jpeg' });
   return new Promise((resolve, reject) => {
     let lastPctBucket = -1;
-    const upload = new tus.Upload(row.blob, {
+    const upload = new tus.Upload(freshBlob, {
       endpoint: `${cfg.supabaseUrl}/storage/v1/upload/resumable`,
-      retryDelays: [1000, 3000, 5000],
+      retryDelays: [],
+      storeFingerprintForResuming: false,
+      removeFingerprintOnSuccess: true,
       headers: {
         authorization: `Bearer ${token}`,
+        ...(cfg.supabaseAnonKey ? { apikey: cfg.supabaseAnonKey } : {}),
         'x-upsert': 'false',
       },
       uploadDataDuringCreation: true,
-      removeFingerprintOnSuccess: true,
       metadata: {
         bucketName: 'photos',
         objectName: row.storage_path,
@@ -287,9 +372,8 @@ async function uploadOneViaTus(row: UploadRow, token: string, cfg: UploadWorkerC
         }
       },
       onError: (err) => {
-        // HTTP 409 means object already uploaded with this exact UUID — treat as success.
         const msg = err?.message ?? '';
-        if (msg.includes('409')) {
+        if (isDuplicateStorageError(msg)) {
           resolve();
           return;
         }
@@ -301,7 +385,95 @@ async function uploadOneViaTus(row: UploadRow, token: string, cfg: UploadWorkerC
   });
 }
 
-/** Stamp visit_id onto locally held survey photos and release them for immediate upload. */
+async function uploadOneViaDirectRest(
+  row: UploadRow,
+  jpegBytes: ArrayBuffer,
+  token: string,
+  cfg: UploadWorkerConfig
+): Promise<void> {
+  const encodedPath = row.storage_path
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const res = await fetch(`${cfg.supabaseUrl}/storage/v1/object/photos/${encodedPath}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(cfg.supabaseAnonKey ? { apikey: cfg.supabaseAnonKey } : {}),
+      'content-type': 'image/jpeg',
+      'cache-control': 'max-age=3600',
+      // CRITICAL: storage.objects has INSERT policy only (no UPDATE policy), so x-upsert MUST be 'false'.
+      'x-upsert': 'false',
+    },
+    body: jpegBytes,
+  });
+
+  if (res.ok || res.status === 409) {
+    cfg.onProgress?.({ photo_id: row.photo_id, slot_code: row.slot_code, pct: 100 });
+    return;
+  }
+
+  const text = await res.text().catch(() => '');
+  if (res.status === 400 && isDuplicateStorageError(text)) {
+    cfg.onProgress?.({ photo_id: row.photo_id, slot_code: row.slot_code, pct: 100 });
+    return;
+  }
+
+  throw new Error(
+    `Direct upload failed (${res.status}): ${text || res.statusText || 'Storage error'}`
+  );
+}
+
+async function uploadPhotoBinary(
+  row: UploadRow,
+  initialToken: string,
+  cfg: UploadWorkerConfig
+): Promise<void> {
+  const jpegBytes = await extractInMemoryJpegBytes(row);
+  let activeToken = initialToken;
+  let refreshed = false;
+
+  const tryRefresh = async () => {
+    if (refreshed || !cfg.refreshAccessToken) return false;
+    refreshed = true;
+    const next = await cfg.refreshAccessToken();
+    if (next) {
+      activeToken = next;
+      return true;
+    }
+    return false;
+  };
+
+  if (!preferDirectUploadForSession) {
+    try {
+      await uploadOneViaTus(row, jpegBytes, activeToken, cfg);
+      return;
+    } catch (tusErr) {
+      const msg = tusErr instanceof Error ? tusErr.message : String(tusErr ?? '');
+      if (isAuthErrorMessage(msg)) {
+        await tryRefresh();
+      }
+      await uploadOneViaDirectRest(row, jpegBytes, activeToken, cfg);
+      if (isTusXhrTransportError(msg)) {
+        preferDirectUploadForSession = true;
+      }
+      return;
+    }
+  }
+
+  try {
+    await uploadOneViaDirectRest(row, jpegBytes, activeToken, cfg);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (isAuthErrorMessage(msg) && (await tryRefresh())) {
+      await uploadOneViaDirectRest(row, jpegBytes, activeToken, cfg);
+      return;
+    }
+    throw err;
+  }
+}
+
+/** Stamp visit_id onto locally held survey photos and release them for immediate upload & attach. */
 export async function releaseSurveyPhotos(
   surveyId: string,
   visitId: string | null
@@ -314,7 +486,10 @@ export async function releaseSurveyPhotos(
     if (visitId && !row.visit_id) {
       patch.visit_id = visitId;
     }
-    if ((row.state === 'saved' || row.state === 'failed') && row.next_try_at > Date.now()) {
+    if (row.hold_attach_until_release) {
+      patch.hold_attach_until_release = false;
+    }
+    if ((row.state === 'saved' || row.state === 'failed') && row.next_try_at > 0) {
       patch.next_try_at = 0;
     }
     if (Object.keys(patch).length > 0) {
@@ -323,6 +498,38 @@ export async function releaseSurveyPhotos(
     }
   }
   return updated;
+}
+
+/**
+ * Release orphaned/held local photos (e.g. legacy MAX_SAFE_INTEGER rows from older builds).
+ * When `forceAll` is true, immediately releases every 'saved'/'failed' row for Sync Now.
+ */
+export async function releaseStuckPhotoUploads(opts?: {
+  forceAll?: boolean;
+  olderThanMs?: number;
+}): Promise<number> {
+  const db = getSyncDb();
+  const forceAll = Boolean(opts?.forceAll);
+  const olderThanMs = opts?.olderThanMs ?? DEFAULT_STUCK_AGE_MS;
+  const cutoffMs = Date.now() - olderThanMs;
+
+  const rows = await db.uploads.where('state').anyOf('saved', 'failed').toArray();
+  let released = 0;
+  for (const row of rows) {
+    const takenMs = new Date(row.taken_at).getTime();
+    const isOld = Number.isNaN(takenMs) || takenMs <= cutoffMs;
+    const isHeld =
+      Boolean(row.hold_attach_until_release) || row.next_try_at > Date.now() + 60_000;
+    if (!forceAll && !(isOld && isHeld)) continue;
+
+    await db.uploads.update(row.photo_id, {
+      hold_attach_until_release: false,
+      next_try_at: 0,
+      ...(forceAll && row.state === 'failed' ? { attempts: 0, state: 'saved', last_error: undefined } : {}),
+    });
+    released += 1;
+  }
+  return released;
 }
 
 /** Called strictly after command outbox is empty. Uploads ready photos in concurrent batches until clear. */
@@ -351,7 +558,11 @@ export async function drainPhotoUploads(opts?: {
     const pending = await db.uploads
       .where('state')
       .anyOf('saved', 'failed')
-      .filter((u) => u.next_try_at <= now)
+      .filter(
+        (u) =>
+          u.next_try_at <= now &&
+          !(Boolean(u.storage_uploaded) && Boolean(u.hold_attach_until_release) && !u.visit_id)
+      )
       .limit(capacity)
       .toArray();
 
@@ -361,7 +572,25 @@ export async function drainPhotoUploads(opts?: {
       activeUploads += 1;
       try {
         await db.uploads.update(row.photo_id, { state: 'uploading' });
-        await uploadOneViaTus(row, token, workerConfig!);
+
+        if (!row.storage_uploaded) {
+          await uploadPhotoBinary(row, token, workerConfig!);
+          await db.uploads.update(row.photo_id, {
+            storage_uploaded: true,
+            bytes_sent: row.bytes,
+            last_error: undefined,
+          });
+        }
+
+        if (row.hold_attach_until_release && !row.visit_id) {
+          await db.uploads.update(row.photo_id, {
+            state: 'saved',
+            storage_uploaded: true,
+            bytes_sent: row.bytes,
+            last_error: undefined,
+          });
+          return;
+        }
 
         const surveyCmdId = opts?.surveyCommandIdMap?.get(row.survey_id);
         const attachCmdId = await syncSend(
@@ -388,6 +617,7 @@ export async function drainPhotoUploads(opts?: {
 
         await db.uploads.update(row.photo_id, {
           state: 'uploaded',
+          storage_uploaded: true,
           bytes_sent: row.bytes,
           attach_command_id: attachCmdId,
           last_error: undefined,
@@ -410,7 +640,7 @@ export async function drainPhotoUploads(opts?: {
 }
 
 /**
- * Flushes all held/pending photos for a survey (TUS upload + photo.attach outbox apply)
+ * Flushes all held/pending photos for a survey (binary upload + photo.attach outbox apply)
  * so the Desk immediately sees every captured photo (e.g. all 8/8) when opened.
  * Resolves cleanly on timeout so offline/slow connections never block the surveyor.
  */
@@ -419,13 +649,35 @@ export async function waitForSurveyPhotosSynced(
   opts?: { deviceId?: string | null; timeoutMs?: number }
 ): Promise<{ uploaded: number; failed: number; total: number }> {
   const db = getSyncDb();
-  const timeoutMs = opts?.timeoutMs ?? 20_000;
+  const timeoutMs = opts?.timeoutMs ?? 30_000;
   const deadline = Date.now() + timeoutMs;
+  let retryResetsUsed = 0;
+
+  // Release any held/backoff rows for this survey right away.
+  const initialRows = await db.uploads.where('survey_id').equals(surveyId).toArray();
+  for (const r of initialRows) {
+    if (r.state === 'saved' || r.state === 'failed') {
+      await db.uploads.update(r.photo_id, {
+        hold_attach_until_release: false,
+        next_try_at: 0,
+      });
+    }
+  }
 
   while (Date.now() < deadline) {
     const rows = await db.uploads.where('survey_id').equals(surveyId).toArray();
     if (rows.length === 0) {
       return { uploaded: 0, failed: 0, total: 0 };
+    }
+
+    // Allow up to 2 immediate retries on transient failures during submit wait.
+    if (retryResetsUsed < 2 && rows.some((r) => r.state === 'failed')) {
+      retryResetsUsed += 1;
+      for (const r of rows) {
+        if (r.state === 'failed') {
+          await db.uploads.update(r.photo_id, { next_try_at: 0, state: 'saved' });
+        }
+      }
     }
 
     const now = Date.now();
@@ -446,7 +698,7 @@ export async function waitForSurveyPhotosSynced(
       ? await db.outbox.bulkGet(attachCmdIds)
       : [];
     const pendingAttach = attachRows.some(
-      (cmd) => cmd && (cmd.state === 'queued' || cmd.state === 'sending')
+      (cmd) => cmd && (cmd.state === 'queued' || cmd.state === 'sending' || cmd.state === 'retry')
     );
     if (pendingAttach) {
       await drain();
@@ -463,19 +715,42 @@ export async function waitForSurveyPhotosSynced(
     const freshAttachRows = freshAttachIds.length
       ? await db.outbox.bulkGet(freshAttachIds)
       : [];
-    const allAttached =
-      freshRows.every((r) => r.state === 'uploaded' && Boolean(r.attach_command_id)) &&
-      freshAttachRows.every((cmd) => !cmd || cmd.state === 'applied');
+    const attachById = new Map(
+      freshAttachRows.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => [c.id, c])
+    );
 
-    if (allAttached) {
-      return { uploaded: freshRows.length, failed: 0, total: freshRows.length };
+    const attachedCount = freshRows.filter((r) => {
+      if (r.state === 'attached') return true;
+      if (r.state === 'uploaded' && r.attach_command_id) {
+        return attachById.get(r.attach_command_id)?.state === 'applied';
+      }
+      return false;
+    }).length;
+
+    if (attachedCount === freshRows.length) {
+      return { uploaded: attachedCount, failed: 0, total: freshRows.length };
     }
 
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
 
   const finalRows = await db.uploads.where('survey_id').equals(surveyId).toArray();
-  const uploaded = finalRows.filter((r) => r.state === 'uploaded').length;
+  const finalAttachIds = finalRows
+    .map((r) => r.attach_command_id)
+    .filter((id): id is string => Boolean(id));
+  const finalAttachRows = finalAttachIds.length
+    ? await db.outbox.bulkGet(finalAttachIds)
+    : [];
+  const finalAttachById = new Map(
+    finalAttachRows.filter((c): c is NonNullable<typeof c> => Boolean(c)).map((c) => [c.id, c])
+  );
+  const uploaded = finalRows.filter((r) => {
+    if (r.state === 'attached') return true;
+    if (r.state === 'uploaded' && r.attach_command_id) {
+      return finalAttachById.get(r.attach_command_id)?.state === 'applied';
+    }
+    return false;
+  }).length;
   const failed = finalRows.filter((r) => r.state === 'failed').length;
   return { uploaded, failed, total: finalRows.length };
 }

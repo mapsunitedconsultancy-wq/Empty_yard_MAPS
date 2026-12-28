@@ -67,12 +67,18 @@ export interface UploadRow {
   taken_place?: string;
   source: 'phone' | 'desk_webcam' | 'file' | 'gate_camera';
   blob: Blob;
+  /** Raw in-memory JPEG bytes so iOS WebKit never hands a lazy IndexedDB Blob to XHR/fetch. */
+  blob_bytes?: ArrayBuffer;
   thumb: Blob;
   sha256: string;
   bytes: number;
   taken_at: string;
   storage_path: string;
   bytes_sent: number;
+  /** True once binary JPEG is confirmed in Supabase Storage `photos` bucket. */
+  storage_uploaded?: boolean;
+  /** Defer photo.attach until visit_id is stamped at submit while allowing immediate binary pre-upload. */
+  hold_attach_until_release?: boolean;
   attempts: number;
   next_try_at: number;
   state: UploadState;

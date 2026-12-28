@@ -1,9 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockTusStart = vi.fn();
+
+vi.mock('tus-js-client', () => {
+  return {
+    Upload: class MockTusUpload {
+      private opts: {
+        onError?: (err: Error) => void;
+        onSuccess?: () => void;
+      };
+      constructor(_file: unknown, opts: { onError?: (err: Error) => void; onSuccess?: () => void }) {
+        this.opts = opts;
+      }
+      start() {
+        mockTusStart(this.opts);
+      }
+    },
+  };
+});
+
 import {
   allocateOfflineDocNo,
   computeBackoffMs,
+  configurePhotoUploader,
   dismissOutboxCommand,
   drain,
+  drainPhotoUploads,
   getClockOffsetMs,
   getSyncDb,
   getSyncQueueDetails,
@@ -13,11 +35,13 @@ import {
   probeServerHealth,
   registerSyncTransport,
   releaseSurveyPhotos,
+  resetPhotoUploaderForTests,
   resetSenderStateForTests,
   resetSyncDbForTests,
   retryFailedPhotoUpload,
   subscribeDepot,
   syncSend,
+  waitForSurveyPhotosSynced,
   type CommandEnvelope,
   type DepotEvent,
 } from './index';
@@ -318,5 +342,159 @@ describe('realtime snapshot buffer & gap fill', () => {
     expect(rpcSpy).toHaveBeenCalledWith('events_since', { p_depot: 'd-1', p_after: 1, p_limit: 2000 });
     expect(received).toEqual([2, 3, 4]);
     sub.unsubscribe();
+  });
+});
+
+describe('iOS WebKit photo upload fallback & deferred attach', () => {
+  beforeEach(async () => {
+    resetSenderStateForTests();
+    resetPhotoUploaderForTests();
+    await resetSyncDbForTests();
+    mockTusStart.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    resetPhotoUploaderForTests();
+  });
+
+  it('falls back to Direct REST fetch with ArrayBuffer, apikey & x-upsert=false when TUS XHR aborts', async () => {
+    mockTusStart.mockImplementation((opts: { onError?: (err: Error) => void }) => {
+      opts.onError?.(
+        new Error(
+          'tus: failed to create upload, caused by [object XMLHttpRequestProgressEvent], originated from request (method: POST, url: https://proj.supabase.co/storage/v1/upload/resumable, response code: n/a, response text: n/a, request id: n/a)'
+        )
+      );
+    });
+
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => '{"Key":"photos/d-1/p-ios.jpg"}',
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const progressEvents: number[] = [];
+    configurePhotoUploader({
+      supabaseUrl: 'https://proj.supabase.co',
+      supabaseAnonKey: 'anon-test-key',
+      getAccessToken: async () => 'jwt-token-123',
+      onProgress: (p) => progressEvents.push(p.pct),
+    });
+
+    registerSyncTransport({
+      submitCommand: async (cmd) => ({
+        data: { status: 'applied', event_seq: cmd.device_seq },
+        error: null,
+      }),
+      refreshSession: async () => true,
+    });
+
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]).buffer;
+    const db = getSyncDb();
+    await db.uploads.put({
+      photo_id: 'p-ios',
+      depot_id: 'd-1',
+      survey_id: 's-ios',
+      visit_id: 'v-ios',
+      slot_code: 'doors_open',
+      stage: 'GATE_IN',
+      source: 'phone',
+      blob: new Blob([jpegBytes], { type: 'image/jpeg' }),
+      blob_bytes: jpegBytes,
+      thumb: new Blob([new Uint8Array([1, 2])], { type: 'image/jpeg' }),
+      sha256: 'deadbeef',
+      bytes: jpegBytes.byteLength,
+      taken_at: new Date().toISOString(),
+      storage_path: 'd-1/2026/12/s-ios/doors_open-p-ios.jpg',
+      bytes_sent: 0,
+      storage_uploaded: false,
+      attempts: 0,
+      next_try_at: 0,
+      state: 'saved',
+    });
+
+    await drainPhotoUploads();
+    expect(mockTusStart).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://proj.supabase.co/storage/v1/object/photos/d-1/2026/12/s-ios/doors_open-p-ios.jpg');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBeInstanceOf(ArrayBuffer);
+    const headers = init.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bearer jwt-token-123');
+    expect(headers.apikey).toBe('anon-test-key');
+    expect(headers['x-upsert']).toBe('false');
+    expect(progressEvents).toContain(100);
+
+    await drain();
+    const after = await db.uploads.get('p-ios');
+    expect(after?.storage_uploaded).toBe(true);
+    expect(after?.state).toBe('attached');
+  });
+
+  it('pre-uploads binary immediately while deferring photo.attach until releaseSurveyPhotos + waitForSurveyPhotosSynced', async () => {
+    mockTusStart.mockImplementation((opts: { onSuccess?: () => void }) => {
+      opts.onSuccess?.();
+    });
+
+    const sentCmds: CommandEnvelope[] = [];
+    registerSyncTransport({
+      submitCommand: async (cmd) => {
+        sentCmds.push(cmd);
+        return { data: { status: 'applied', event_seq: cmd.device_seq }, error: null };
+      },
+      refreshSession: async () => true,
+    });
+
+    configurePhotoUploader({
+      supabaseUrl: 'https://proj.supabase.co',
+      supabaseAnonKey: 'anon-test-key',
+      getAccessToken: async () => 'jwt-token-123',
+    });
+
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]).buffer;
+    const db = getSyncDb();
+    await db.uploads.put({
+      photo_id: 'p-pre',
+      depot_id: 'd-1',
+      survey_id: 's-pre',
+      visit_id: null,
+      slot_code: 'right_side',
+      stage: 'GATE_IN',
+      source: 'phone',
+      blob: new Blob([jpegBytes], { type: 'image/jpeg' }),
+      blob_bytes: jpegBytes,
+      thumb: new Blob([new Uint8Array([1])], { type: 'image/jpeg' }),
+      sha256: 'cafebabe',
+      bytes: jpegBytes.byteLength,
+      taken_at: new Date().toISOString(),
+      storage_path: 'd-1/2026/12/s-pre/right_side-p-pre.jpg',
+      bytes_sent: 0,
+      storage_uploaded: false,
+      hold_attach_until_release: true,
+      attempts: 0,
+      next_try_at: 0,
+      state: 'saved',
+    });
+
+    // Background upload runs while surveyor is still walking around the container
+    await drainPhotoUploads();
+    const afterPre = await db.uploads.get('p-pre');
+    expect(mockTusStart).toHaveBeenCalledTimes(1);
+    expect(afterPre?.storage_uploaded).toBe(true);
+    expect(afterPre?.state).toBe('saved');
+    expect(sentCmds).toHaveLength(0);
+
+    // On Submit, stamp real visit_id and flush photo.attach WITHOUT re-uploading binary
+    await releaseSurveyPhotos('s-pre', 'v-real');
+    const syncRes = await waitForSurveyPhotosSynced('s-pre', { timeoutMs: 5_000 });
+    expect(syncRes).toEqual({ uploaded: 1, failed: 0, total: 1 });
+    expect(mockTusStart).toHaveBeenCalledTimes(1);
+    expect(sentCmds).toHaveLength(1);
+    expect(sentCmds[0]?.type).toBe('photo.attach');
+    expect(sentCmds[0]?.payload.visit_id).toBe('v-real');
   });
 });
