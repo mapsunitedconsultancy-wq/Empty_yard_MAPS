@@ -7,6 +7,11 @@ import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '../supabase/client';
 import { istDateKey } from '../domain/dates';
+import {
+  parseGateOutSurveyDetails,
+  type GateOutSurveyMeta,
+} from '../domain/gate-out-survey';
+export type { GateOutSurveyMeta };
 export { useSessionMemberships, type MembershipRow } from './session';
 import type {
   DailyStockRow,
@@ -1122,16 +1127,6 @@ export function usePendingSurveyorVisits(depotId: string | null) {
   });
 }
 
-export interface GateOutSurveyMeta {
-  release_order_line_id?: string | null;
-  release_order_no?: string | null;
-  truck_no?: string | null;
-  driver_name?: string | null;
-  driver_mobile?: string | null;
-  seal_no?: string | null;
-  appointment_slot?: string | null;
-}
-
 export interface PendingSurveyorGateOutRow {
   visit_id: string;
   survey_id: string;
@@ -1269,6 +1264,11 @@ export function usePendingSurveyorGateOuts(depotId: string | null) {
         const sRel = activePl?.slot;
         const sObj = (Array.isArray(sRel) ? sRel[0] : sRel) as { code?: string } | null;
         const vId = String(r.visit_id ?? '');
+        const parsed = parseGateOutSurveyDetails(
+          r.gate_out_meta,
+          (r.remarks as string | null) ?? '',
+          (r.seal_no as string | null) ?? null
+        );
 
         return {
           visit_id: vId,
@@ -1281,12 +1281,9 @@ export function usePendingSurveyorGateOuts(depotId: string | null) {
           slot_code: sObj?.code ?? null,
           tier: typeof activePl?.tier === 'number' ? activePl.tier : null,
           grade: (r.grade as string | null) ?? null,
-          seal_no: (r.seal_no as string | null) ?? null,
-          remarks: String(r.remarks ?? ''),
-          gate_out_meta:
-            r.gate_out_meta && typeof r.gate_out_meta === 'object'
-              ? (r.gate_out_meta as GateOutSurveyMeta)
-              : null,
+          seal_no: parsed.meta.seal_no ?? ((r.seal_no as string | null) ?? null),
+          remarks: parsed.notes,
+          gate_out_meta: parsed.meta,
           photo_count: photoSlotsByVisit.get(vId)?.size ?? 0,
           occurred_at: String(r.occurred_at ?? ''),
         };

@@ -29,6 +29,7 @@ import {
 } from '@/lib/data';
 import { APPOINTMENT_SLOTS } from '@/lib/domain/appointments';
 import { formatIstDateTime, isEndingSoon, istDateKey } from '@/lib/domain/dates';
+import { encodeGateOutRemarks } from '@/lib/domain/gate-out-survey';
 import { formatContainerNo, normalizeTruckNo } from '@/lib/domain/iso6346';
 import {
   formatLineDisplayName,
@@ -499,6 +500,16 @@ export function SurveyorGateOutFlow({
           ? selectedBox.grade
           : 'B';
 
+      const gateOutMeta = {
+        release_order_line_id: roLineId || null,
+        release_order_no: selectedRoEntry?.ro.number ?? null,
+        truck_no: cleanTruck,
+        driver_name: cleanDriver,
+        driver_mobile: cleanMobile,
+        seal_no: cleanSeal,
+        appointment_slot: appointmentSlot,
+      };
+
       const surveyCmdId = await syncSend(
         'survey.submit',
         {
@@ -510,16 +521,9 @@ export function SurveyorGateOutFlow({
           grade: surveyGrade,
           cleanliness: selectedBox.cleanliness || 'clean',
           seal_no: cleanSeal,
-          remarks: remarks.trim() || '',
-          gate_out_meta: {
-            release_order_line_id: roLineId || null,
-            release_order_no: selectedRoEntry?.ro.number ?? null,
-            truck_no: cleanTruck,
-            driver_name: cleanDriver,
-            driver_mobile: cleanMobile,
-            seal_no: cleanSeal,
-            appointment_slot: appointmentSlot,
-          },
+          signed_name: displayName,
+          remarks: encodeGateOutRemarks(remarks, gateOutMeta),
+          gate_out_meta: gateOutMeta,
         },
         { depotId }
       );
@@ -587,6 +591,13 @@ export function SurveyorGateOutFlow({
   }
 
   function resetAll() {
+    if (done?.visitId) {
+      setOutSurveyMap((prev) => {
+        const next = { ...prev };
+        delete next[done.visitId];
+        return next;
+      });
+    }
     setStep(1);
     setRoLineId('');
     setVisitId('');
