@@ -131,8 +131,17 @@ export function subscribeDepot(opts: SubscribeDepotOptions): DepotSubscriptionHa
     }
   };
 
+  const onOnline = () => {
+    if (snapshotReady && !closed) {
+      void enqueue(() => runGapFill());
+    }
+  };
+
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibility);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', onOnline);
   }
 
   void getMetaValue<number>('last_event_seq', 0).then((seq) => {
@@ -180,6 +189,9 @@ export function subscribeDepot(opts: SubscribeDepotOptions): DepotSubscriptionHa
       }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnline);
       }
       if (channel) {
         void supabase.removeChannel(channel);

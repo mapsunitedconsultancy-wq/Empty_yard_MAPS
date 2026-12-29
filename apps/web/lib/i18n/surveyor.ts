@@ -37,6 +37,7 @@ export interface SurveyorStrings {
   addPhotosLater: string;
   navHome: string;
   navGateIn: string;
+  navGateOut: string;
   navLocate: string;
   navQueue: string;
 }
@@ -76,6 +77,7 @@ const EN: SurveyorStrings = {
   addPhotosLater: 'Add photos',
   navHome: 'Home',
   navGateIn: 'Gate-In',
+  navGateOut: 'Gate-Out',
   navLocate: 'Locate',
   navQueue: 'Queue',
 };
@@ -115,6 +117,7 @@ const HI: SurveyorStrings = {
   addPhotosLater: 'फोटो जोड़ें',
   navHome: 'होम',
   navGateIn: 'गेट-इन',
+  navGateOut: 'गेट-आउट',
   navLocate: 'खोजें',
   navQueue: 'कतार',
 };
@@ -154,6 +157,7 @@ const GU: SurveyorStrings = {
   addPhotosLater: 'ફોટા ઉમેરો',
   navHome: 'હોમ',
   navGateIn: 'ગેટ-ઇન',
+  navGateOut: 'ગેટ-આઉટ',
   navLocate: 'શોધો',
   navQueue: 'કતાર',
 };

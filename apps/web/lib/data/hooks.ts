@@ -189,6 +189,7 @@ export function useGateOutPhotoCounts(depotId: string | null) {
     queryKey: ['gate-out-photo-counts', depotId],
     enabled: Boolean(depotId) && isSupabaseConfigured(),
     staleTime: 10_000,
+    refetchInterval: 5_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const { data, error } = await supabase

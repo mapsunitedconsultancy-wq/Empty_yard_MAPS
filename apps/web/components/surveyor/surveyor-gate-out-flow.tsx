@@ -294,6 +294,21 @@ export function SurveyorGateOutFlow({
     return outSurveyMap[visitId] ?? '';
   }, [visitId, outSurveyMap]);
 
+  // Keep Gate-Out photo sync badges live while on Step 4 (mirrors Desk Gate-Out / Gate-In).
+  const syncedOutCount = useMemo(
+    () =>
+      pickGateInAndOutPhotos(remotePhotos, localOutPhotos).filter((p) => p.outRemoteSynced).length,
+    [remotePhotos, localOutPhotos]
+  );
+  useEffect(() => {
+    if (step !== 4 || !selectedBox?.container_no || syncedOutCount >= 8) return;
+    const timer = window.setInterval(() => {
+      void containerDetailQuery.refetch();
+      void outCountsQuery.refetch();
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [step, selectedBox?.container_no, syncedOutCount, containerDetailQuery, outCountsQuery]);
+
   function getOrCreateOutSurveyId(targetVisitId: string): string {
     const existing = outSurveyMap[targetVisitId];
     if (existing) return existing;

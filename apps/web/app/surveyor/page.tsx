@@ -2551,12 +2551,13 @@ export default function SurveyorPwaPage() {
         )}
       </div>
 
-      {/* Bottom 4-Tab Phone Nav (iOS safe area padding) */}
-      <nav className="grid shrink-0 grid-cols-4 border-t border-[#E2DBD0] bg-white pb-[env(safe-area-inset-bottom)]">
+      {/* Bottom 5-Tab Phone Nav (iOS safe area padding) */}
+      <nav className="grid shrink-0 grid-cols-5 border-t border-[#E2DBD0] bg-white pb-[env(safe-area-inset-bottom)]">
         {(
           [
             { id: 'home', label: t.navHome, icon: Home },
             { id: 'gate-in', label: t.navGateIn, icon: Camera },
+            { id: 'gate-out', label: t.navGateOut, icon: ClipboardCheck },
             { id: 'mark-loc', label: t.navLocate, icon: MapPin },
             { id: 'pending-photos', label: t.navQueue, icon: Zap },
           ] as const
@@ -2568,8 +2569,14 @@ export default function SurveyorPwaPage() {
               key={item.id}
               type="button"
               onClick={() => {
-                if (item.id === 'gate-in') resetGateInForm();
-                else setScreen(item.id);
+                if (item.id === 'gate-in') {
+                  resetGateInForm();
+                } else if (item.id === 'gate-out') {
+                  setRemarks('');
+                  setScreen('gate-out');
+                } else {
+                  setScreen(item.id);
+                }
               }}
               className={`flex h-14 flex-col items-center justify-center gap-0.5 text-[10px] font-semibold ${
                 active ? 'text-[#E88B2A]' : 'text-slate-500'
