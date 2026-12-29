@@ -1265,12 +1265,25 @@ export default function SurveyorPwaPage() {
               >
                 <FileText className="h-3.5 w-3.5 shrink-0" /> Full Gate-In Flow
               </Link>
-              <Link
-                href="/gate-out"
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-[#0A1628]/25 bg-white px-2.5 py-2.5 text-[11px] font-bold text-[#0A1628] hover:bg-slate-50"
-              >
-                <ClipboardCheck className="h-3.5 w-3.5 shrink-0" /> Full Gate-Out Flow
-              </Link>
+              {surveyorOnly ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRemarks('');
+                    setScreen('gate-out');
+                  }}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#0A1628]/25 bg-white px-2.5 py-2.5 text-[11px] font-bold text-[#0A1628] hover:bg-slate-50"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5 shrink-0" /> Full Gate-Out Flow
+                </button>
+              ) : (
+                <Link
+                  href="/gate-out"
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#0A1628]/25 bg-white px-2.5 py-2.5 text-[11px] font-bold text-[#0A1628] hover:bg-slate-50"
+                >
+                  <ClipboardCheck className="h-3.5 w-3.5 shrink-0" /> Full Gate-Out Flow
+                </Link>
+              )}
             </div>
 
             {/* 3 Pill Shortcuts */}
@@ -2120,7 +2133,7 @@ export default function SurveyorPwaPage() {
           </div>
         )}
 
-        {/* FULL 5-STEP GATE-OUT FLOW (RO -> FIFO -> Checks -> 8 Gate-Out Photos -> Release/Send to Desk) */}
+        {/* FULL 5-STEP GATE-OUT FLOW (RO -> FIFO -> Checks -> 8 Gate-Out Photos -> Submit to Desk) */}
         {screen === 'gate-out' && (
           <SurveyorGateOutFlow
             depotId={activeDepotId}
@@ -2709,13 +2722,27 @@ export default function SurveyorPwaPage() {
                 >
                   <Camera className="h-4 w-4 text-[#E88B2A]" /> Full Gate-In (5-Step)
                 </Link>
-                <Link
-                  href="/gate-out"
-                  onClick={() => setDrawerOpen(false)}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
-                >
-                  <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (5-Step)
-                </Link>
+                {surveyorOnly ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRemarks('');
+                      setScreen('gate-out');
+                      setDrawerOpen(false);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                  >
+                    <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (5-Step)
+                  </button>
+                ) : (
+                  <Link
+                    href="/gate-out"
+                    onClick={() => setDrawerOpen(false)}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                  >
+                    <ClipboardCheck className="h-4 w-4 text-[#E88B2A]" /> Full Gate-Out (5-Step)
+                  </Link>
+                )}
                 <Link
                   href="/map"
                   onClick={() => setDrawerOpen(false)}
@@ -2950,12 +2977,16 @@ export default function SurveyorPwaPage() {
                   >
                     Full Gate-In Flow →
                   </Link>
-                  <Link
-                    href="/gate-out"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRemarks('');
+                      setScreen('gate-out');
+                    }}
                     className="rounded-lg bg-[#0A1628] px-4 py-2 text-xs font-semibold text-white"
                   >
                     Full Gate-Out Flow →
-                  </Link>
+                  </button>
                   <Link
                     href="/map"
                     className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold hover:border-[#E88B2A]"

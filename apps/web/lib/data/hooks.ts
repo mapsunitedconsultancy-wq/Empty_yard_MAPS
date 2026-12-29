@@ -1121,6 +1121,179 @@ export function usePendingSurveyorVisits(depotId: string | null) {
   });
 }
 
+export interface GateOutSurveyMeta {
+  release_order_line_id?: string | null;
+  release_order_no?: string | null;
+  truck_no?: string | null;
+  driver_name?: string | null;
+  driver_mobile?: string | null;
+  seal_no?: string | null;
+  appointment_slot?: string | null;
+}
+
+export interface PendingSurveyorGateOutRow {
+  visit_id: string;
+  survey_id: string;
+  survey_number: string | null;
+  survey_mode: 'full' | 'quick';
+  container_no: string;
+  iso_code: string | null;
+  line_name: string | null;
+  slot_code: string | null;
+  tier: number | null;
+  grade: string | null;
+  seal_no: string | null;
+  remarks: string;
+  gate_out_meta: GateOutSurveyMeta | null;
+  photo_count: number;
+  occurred_at: string;
+}
+
+/** Open visits with a Gate-Out survey submitted from the surveyor mobile app awaiting Desk release. */
+export function usePendingSurveyorGateOuts(depotId: string | null) {
+  return useQuery({
+    queryKey: ['pending-surveyor-gateout', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    refetchInterval: 5_000,
+    queryFn: async (): Promise<PendingSurveyorGateOutRow[]> => {
+      const supabase = getSupabaseBrowserClient();
+      const baseSelect =
+        'id, visit_id, number, mode, grade, seal_no, remarks, occurred_at, visit:container_visits!inner(id, out_at, status, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name)), placements(tier, removed_at, slot:slots(code)))';
+
+      let res = await supabase
+        .from('surveys')
+        .select(`${baseSelect}, gate_out_meta`)
+        .eq('depot_id', depotId!)
+        .eq('kind', 'gate_out')
+        .is('superseded_by', null)
+        .is('visit.out_at', null)
+        .order('occurred_at', { ascending: false })
+        .limit(30);
+
+      // Graceful fallback before 20261229120000_surveyor_gate_out_desk_sync.sql is run
+      if (res.error && String(res.error.message ?? '').includes('gate_out_meta')) {
+        res = (await supabase
+          .from('surveys')
+          .select(baseSelect)
+          .eq('depot_id', depotId!)
+          .eq('kind', 'gate_out')
+          .is('superseded_by', null)
+          .is('visit.out_at', null)
+          .order('occurred_at', { ascending: false })
+          .limit(30)) as typeof res;
+      }
+
+      if (res.error) throw res.error;
+
+      const rawRows = (res.data ?? []) as Array<Record<string, unknown>>;
+      const visitIds = rawRows
+        .map((r) => (r.visit_id ? String(r.visit_id) : ''))
+        .filter(Boolean);
+      const surveyIds = rawRows.map((r) => String(r.id)).filter(Boolean);
+
+      const photoSlotsByVisit = new Map<string, Set<string>>();
+      const surveyToVisit = new Map<string, string>();
+      for (const r of rawRows) {
+        if (r.id && r.visit_id) surveyToVisit.set(String(r.id), String(r.visit_id));
+      }
+      const addSlot = (vId: string, slot: string) => {
+        let s = photoSlotsByVisit.get(vId);
+        if (!s) {
+          s = new Set<string>();
+          photoSlotsByVisit.set(vId, s);
+        }
+        s.add(slot.toUpperCase());
+      };
+
+      if (visitIds.length > 0) {
+        const reqs = [
+          supabase
+            .from('photos')
+            .select('visit_id, owner_id, slot_code')
+            .eq('depot_id', depotId!)
+            .in('stage', ['GATE_OUT', 'OUT'])
+            .eq('is_current', true)
+            .in('visit_id', visitIds),
+        ];
+        if (surveyIds.length > 0) {
+          reqs.push(
+            supabase
+              .from('photos')
+              .select('visit_id, owner_id, slot_code')
+              .eq('depot_id', depotId!)
+              .in('stage', ['GATE_OUT', 'OUT'])
+              .eq('is_current', true)
+              .in('owner_id', surveyIds)
+          );
+        }
+        const phResults = await Promise.all(reqs);
+        for (const pr of phResults) {
+          for (const ph of pr.data ?? []) {
+            const slot = String(ph.slot_code ?? '');
+            if (!slot) continue;
+            if (ph.visit_id) addSlot(String(ph.visit_id), slot);
+            if (ph.owner_id) {
+              const mv = surveyToVisit.get(String(ph.owner_id));
+              if (mv) addSlot(mv, slot);
+            }
+          }
+        }
+      }
+
+      return rawRows.map((r) => {
+        const vRel = r.visit;
+        const vObj = (Array.isArray(vRel) ? vRel[0] : vRel) as {
+          id?: string;
+          container?: {
+            number?: string;
+            iso_code?: string | null;
+            owner?: { name?: string } | Array<{ name?: string }> | null;
+          } | Array<unknown> | null;
+          placements?: Array<{
+            tier?: number | null;
+            removed_at?: string | null;
+            slot?: { code?: string } | Array<{ code?: string }> | null;
+          }>;
+        } | null;
+        const cRel = vObj?.container;
+        const cObj = (Array.isArray(cRel) ? cRel[0] : cRel) as {
+          number?: string;
+          iso_code?: string | null;
+          owner?: { name?: string } | Array<{ name?: string }> | null;
+        } | null;
+        const oRel = cObj?.owner;
+        const oObj = (Array.isArray(oRel) ? oRel[0] : oRel) as { name?: string } | null;
+        const activePl = (vObj?.placements ?? []).find((p) => !p.removed_at);
+        const sRel = activePl?.slot;
+        const sObj = (Array.isArray(sRel) ? sRel[0] : sRel) as { code?: string } | null;
+        const vId = String(r.visit_id ?? '');
+
+        return {
+          visit_id: vId,
+          survey_id: String(r.id),
+          survey_number: (r.number as string | null) ?? null,
+          survey_mode: r.mode === 'quick' ? 'quick' : 'full',
+          container_no: cObj?.number ?? '—',
+          iso_code: cObj?.iso_code ?? null,
+          line_name: oObj?.name ?? null,
+          slot_code: sObj?.code ?? null,
+          tier: typeof activePl?.tier === 'number' ? activePl.tier : null,
+          grade: (r.grade as string | null) ?? null,
+          seal_no: (r.seal_no as string | null) ?? null,
+          remarks: String(r.remarks ?? ''),
+          gate_out_meta:
+            r.gate_out_meta && typeof r.gate_out_meta === 'object'
+              ? (r.gate_out_meta as GateOutSurveyMeta)
+              : null,
+          photo_count: photoSlotsByVisit.get(vId)?.size ?? 0,
+          occurred_at: String(r.occurred_at ?? ''),
+        };
+      });
+    },
+  });
+}
+
 export interface VisitGateInPrefillData {
   visit_id: string;
   container_no: string;

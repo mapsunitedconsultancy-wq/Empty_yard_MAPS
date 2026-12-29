@@ -64,6 +64,7 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
       break;
     case 'letter.changed':
@@ -93,6 +94,7 @@ export function patchQueryCacheFromEvent(
     case 'visit.photos_changed':
       void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
@@ -107,6 +109,7 @@ export function patchQueryCacheFromEvent(
     case 'survey.received':
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
       if (event.visit_id) {
         void queryClient.invalidateQueries({ queryKey: ['visit-gatein-prefill', event.visit_id] });
