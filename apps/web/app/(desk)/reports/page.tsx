@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
+import { FullExcelDownloadButton } from '@/components/ui/full-excel-download-button';
 import { GradeChip, StatusChip } from '@/components/ui/status-chip';
 import { useGateMasters, useReportsData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
@@ -386,6 +387,12 @@ function ReportsContent() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <FullExcelDownloadButton
+            depotId={activeDepotId}
+            label="Full Data (.xlsx)"
+            onSuccess={(filename) => setNote(`Downloaded full depot workbook: ${filename}`)}
+            onError={(msg) => setNote(`Excel export error: ${msg}`)}
+          />
           <button
             type="button"
             onClick={() => {
