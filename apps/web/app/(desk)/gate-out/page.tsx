@@ -35,10 +35,12 @@ import {
   useGateMasters,
   useGateOutPhotoCounts,
   useLeasingAuthorities,
+  usePendingSurveyorGateOuts,
   usePreAdvices,
   useReleaseOrders,
   useSlotStack,
   useVisitCharges,
+  type PendingSurveyorGateOutRow,
 } from '@/lib/data';
 import { APPOINTMENT_SLOTS } from '@/lib/domain/appointments';
 import { formatIstDateTime, isEndingSoon, istDateKey } from '@/lib/domain/dates';
@@ -126,6 +128,7 @@ function GateOutContent() {
   const slotsQuery = useSlotStack(activeDepotId);
   const mastersQuery = useGateMasters(activeDepotId);
   const outCountsQuery = useGateOutPhotoCounts(activeDepotId);
+  const pendingSurveyorGateOutQuery = usePendingSurveyorGateOuts(activeDepotId);
   const appliedPaRef = useRef<string | null>(null);
   const createdUrlsRef = useRef<string[]>([]);
   const [bookingSlot, setBookingSlot] = useState(false);
@@ -177,6 +180,10 @@ function GateOutContent() {
   const chargesQuery = useVisitCharges(activeVisitId);
 
   const orders = useMemo(() => roQuery.data ?? [], [roQuery.data]);
+  const pendingSurveyorGateOuts = useMemo(
+    () => pendingSurveyorGateOutQuery.data ?? [],
+    [pendingSurveyorGateOutQuery.data]
+  );
   const openRoLines = useMemo(
     () =>
       orders
@@ -774,9 +781,41 @@ function GateOutContent() {
         queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['release-orders', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
       ]);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function handleLoadSurveyorGateOut(sv: PendingSurveyorGateOutRow) {
+    setErrorMsg(null);
+    setVisitId(sv.visit_id);
+    const meta = sv.gate_out_meta;
+    setAuthId('');
+    if (meta?.release_order_line_id) {
+      const exists = openRoLines.some((e) => e.line.id === meta.release_order_line_id);
+      setRoLineId(exists ? meta.release_order_line_id : '');
+    } else {
+      setRoLineId('');
+    }
+    setTruckNo(meta?.truck_no ? meta.truck_no.toUpperCase() : '');
+    setDriverName(meta?.driver_name ?? '');
+    setDriverMobile(meta?.driver_mobile ?? '');
+    setSealNo((meta?.seal_no ?? sv.seal_no ?? '').toUpperCase());
+    if (
+      meta?.appointment_slot &&
+      (APPOINTMENT_SLOTS as readonly string[]).includes(meta.appointment_slot)
+    ) {
+      setAppointmentSlot(meta.appointment_slot);
+    }
+    setStep(3);
+    setNoteMsg(
+      `Loaded Surveyor Gate-Out for ${formatContainerNo(sv.container_no)}${sv.survey_number ? ` (${sv.survey_number})` : ''} · ${sv.photo_count}/8 Gate-Out photos synced. Verify details, check photos, and release.`
+    );
+    if (activeDepotId) {
+      void queryClient.invalidateQueries({ queryKey: ['container-detail', activeDepotId] });
+      void queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', activeDepotId] });
     }
   }
 
@@ -829,6 +868,44 @@ function GateOutContent() {
         <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{noteMsg}</span>
+        </div>
+      )}
+
+      {/* Pending from Surveyor — Ready for Desk Verification & Gate-Out Release */}
+      {pendingSurveyorGateOuts.length > 0 && !released && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-700 dark:bg-amber-950/30">
+          <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-amber-950 dark:text-amber-200">
+            <span>
+              Pending from Surveyor — Ready for Verification &amp; Gate-Out Release ({pendingSurveyorGateOuts.length})
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {pendingSurveyorGateOuts.slice(0, 9).map((sv) => (
+              <div
+                key={sv.survey_id}
+                className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-amber-300/80 bg-white p-2.5 text-xs dark:border-amber-800 dark:bg-slate-900"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono-code truncate font-bold text-[#0A1628] dark:text-white">
+                    {formatContainerNo(sv.container_no)}
+                    {sv.slot_code ? ` · ${sv.slot_code}${sv.tier ? `-${sv.tier}` : ''}` : ''}
+                  </div>
+                  <div className="truncate text-[11px] text-slate-500">
+                    {sv.gate_out_meta?.release_order_no || 'Direct'} ·{' '}
+                    {sv.gate_out_meta?.truck_no || '—'} · {sv.photo_count}/8 photos
+                    {sv.survey_number ? ` · ${sv.survey_number}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleLoadSurveyorGateOut(sv)}
+                  className="shrink-0 rounded-md bg-[#E88B2A] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] hover:opacity-95"
+                >
+                  Verify &amp; Release
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
