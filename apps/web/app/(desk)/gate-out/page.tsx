@@ -432,6 +432,22 @@ function GateOutContent() {
   );
   const activeOutSurveyId = visitId ? (outSurveyMap[visitId] ?? '') : '';
 
+  // Live fallback polling on Step 4 while Gate-Out photos are still syncing (< 8),
+  // matching Gate-In Desk's useVisitGateInPrefill live sync behavior.
+  const syncedOutCount = useMemo(
+    () =>
+      pickGateInAndOutPhotos(realPhotos, localOutPhotos).filter((p) => p.outRemoteSynced).length,
+    [realPhotos, localOutPhotos]
+  );
+  useEffect(() => {
+    if (step !== 4 || !selectedBox?.container_no || syncedOutCount >= 8) return;
+    const timer = window.setInterval(() => {
+      void containerDetailQuery.refetch();
+      void outCountsQuery.refetch();
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [step, selectedBox?.container_no, syncedOutCount, containerDetailQuery, outCountsQuery]);
+
   function getOrCreateOutSurveyId(targetVisitId: string): string {
     const existing = outSurveyMap[targetVisitId];
     if (existing) return existing;

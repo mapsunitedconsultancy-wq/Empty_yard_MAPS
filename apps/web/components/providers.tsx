@@ -112,6 +112,7 @@ function SessionSyncInner({
     process.env.NEXT_PUBLIC_DEFAULT_DEPOT_ID ?? null
   );
   const subRef = useRef<DepotSubscriptionHandle | null>(null);
+  const activeDepotIdRef = useRef<string | null>(null);
 
   // Hydration-safe instant session & depot warm-start so page queries start in parallel with auth.
   useEffect(() => {
@@ -147,6 +148,10 @@ function SessionSyncInner({
     activeMembership?.depot_id ?? (sessionQuery.isLoading ? selectedDepotId : null);
 
   useEffect(() => {
+    activeDepotIdRef.current = activeDepotId;
+  }, [activeDepotId]);
+
+  useEffect(() => {
     if (!activeMembership?.depot_id) return;
     try {
       window.localStorage.setItem(ACTIVE_DEPOT_STORAGE_KEY, activeMembership.depot_id);
@@ -162,7 +167,11 @@ function SessionSyncInner({
     const supabase = getSupabaseBrowserClient();
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (session?.access_token && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED')) {
+        void supabase.realtime.setAuth(session.access_token);
+        void subRef.current?.gapFill();
+      }
       if (event === 'SIGNED_OUT') {
         clearSessionCache();
         setSelectedDepotId(null);
@@ -217,17 +226,37 @@ function SessionSyncInner({
         const { data, error } = await supabase.auth.refreshSession();
         return !error && Boolean(data.session);
       },
-      onApplied: () => {
-        if (activeDepotId) {
-          void queryClient.invalidateQueries({ queryKey: ['dashboard', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['dashboard-details', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['pending-photos', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['photo-archive', activeDepotId] });
-          void queryClient.invalidateQueries({ queryKey: ['container-detail', activeDepotId] });
+      onApplied: (row) => {
+        const depotId = activeDepotIdRef.current;
+        if (!depotId) return;
+        const t = row.type;
+        if (t.startsWith('gate.') || t === 'survey.submit') {
+          void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['pre-advices', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['visit-gatein-prefill'] });
         }
+        if (t === 'photo.attach' || t === 'survey.submit') {
+          void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['visit-gatein-prefill'] });
+        }
+        if (t.startsWith('ro.') || t.startsWith('letter.')) {
+          void queryClient.invalidateQueries({ queryKey: ['release-orders', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
+          void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
+        }
+        void queryClient.invalidateQueries({ queryKey: ['dashboard', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['dashboard-details', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['pending-photos', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['photo-archive', depotId] });
+        void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
       },
     });
 
@@ -259,12 +288,18 @@ function SessionSyncInner({
       stopStatus();
       stopLifecycle();
     };
-  }, [configured, queryClient, activeDepotId]);
+  }, [configured, queryClient]);
 
   // Subscribe to private Realtime channel `depot:<id>` & 60s heartbeat when signed in.
   useEffect(() => {
     if (!configured || !activeDepotId || !sessionQuery.data?.user) return;
     const supabase = getSupabaseBrowserClient();
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (data.session?.access_token) {
+        void supabase.realtime.setAuth(data.session.access_token);
+      }
+    });
 
     const sub = subscribeDepot({
       supabase,

@@ -497,4 +497,113 @@ describe('iOS WebKit photo upload fallback & deferred attach', () => {
     expect(sentCmds[0]?.type).toBe('photo.attach');
     expect(sentCmds[0]?.payload.visit_id).toBe('v-real');
   });
+
+  it('does not block newer Gate-In / Gate-Out commands behind an unrelated retrying command', async () => {
+    const sentTypes: string[] = [];
+    registerSyncTransport({
+      submitCommand: async (cmd) => {
+        sentTypes.push(cmd.type);
+        return { data: { status: 'applied', event_seq: cmd.device_seq }, error: null };
+      },
+      refreshSession: async () => true,
+    });
+
+    const db = getSyncDb();
+    const olderRetryId = crypto.randomUUID();
+    await db.outbox.put({
+      id: olderRetryId,
+      device_seq: 1,
+      depot_id: 'd-1',
+      device_id: null,
+      type: 'yard.block_slot',
+      schema_version: 1,
+      payload: { slot_code: 'A-01' },
+      depends_on: [],
+      created_at: new Date().toISOString(),
+      next_try_at: Date.now() + 120_000, // backed off for 2 minutes
+      attempts: 3,
+      state: 'retry',
+      last_error: 'Temporary error',
+    });
+
+    await db.outbox.put({
+      id: crypto.randomUUID(),
+      device_seq: 2,
+      depot_id: 'd-1',
+      device_id: null,
+      type: 'survey.submit',
+      schema_version: 1,
+      payload: { kind: 'gate_out', visit_id: 'v-2' },
+      depends_on: [],
+      created_at: new Date().toISOString(),
+      next_try_at: 0,
+      attempts: 0,
+      state: 'queued',
+    });
+
+    await drain();
+    expect(sentTypes).toEqual(['survey.submit']);
+    const stillRetrying = await db.outbox.get(olderRetryId);
+    expect(stillRetrying?.state).toBe('retry');
+  });
+
+  it('attaches immediately when releaseSurveyPhotos runs while binary upload is mid-flight', async () => {
+    const sentCmds: CommandEnvelope[] = [];
+    registerSyncTransport({
+      submitCommand: async (cmd) => {
+        sentCmds.push(cmd);
+        return { data: { status: 'applied', event_seq: cmd.device_seq }, error: null };
+      },
+      refreshSession: async () => true,
+    });
+
+    configurePhotoUploader({
+      supabaseUrl: 'https://proj.supabase.co',
+      supabaseAnonKey: 'anon-test-key',
+      getAccessToken: async () => 'jwt-token-123',
+    });
+
+    mockTusStart.mockImplementation((opts: { onSuccess?: () => void }) => {
+      setTimeout(() => opts.onSuccess?.(), 40);
+    });
+
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 4, 5, 6]).buffer;
+    const db = getSyncDb();
+    await db.uploads.put({
+      photo_id: 'p-race',
+      depot_id: 'd-1',
+      survey_id: 's-race',
+      visit_id: null,
+      slot_code: 'FRONT',
+      stage: 'GATE_IN',
+      source: 'phone',
+      blob: new Blob([jpegBytes], { type: 'image/jpeg' }),
+      blob_bytes: jpegBytes,
+      thumb: new Blob([new Uint8Array([1])], { type: 'image/jpeg' }),
+      sha256: 'feedface',
+      bytes: jpegBytes.byteLength,
+      taken_at: new Date().toISOString(),
+      storage_path: 'd-1/2026/12/s-race/FRONT-p-race.jpg',
+      bytes_sent: 0,
+      storage_uploaded: false,
+      hold_attach_until_release: true,
+      attempts: 0,
+      next_try_at: 0,
+      state: 'saved',
+    });
+
+    const uploadPromise = drainPhotoUploads();
+    // Simulate surveyor pressing Submit while JPEG #1 is still uploading
+    await new Promise((r) => setTimeout(r, 10));
+    await releaseSurveyPhotos('s-race', 'v-race');
+    await uploadPromise;
+    await drain();
+
+    const rowAfter = await db.uploads.get('p-race');
+    expect(mockTusStart).toHaveBeenCalledTimes(1);
+    expect(rowAfter?.last_error).toBeUndefined();
+    expect(sentCmds).toHaveLength(1);
+    expect(sentCmds[0]?.type).toBe('photo.attach');
+    expect(sentCmds[0]?.payload.visit_id).toBe('v-race');
+  });
 });

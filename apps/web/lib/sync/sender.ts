@@ -430,17 +430,36 @@ export async function drain(): Promise<void> {
 
     while (!deviceRevoked) {
       const claim = await db.transaction('rw', db.outbox, async () => {
+        const now = Date.now();
         const candidates = await db.outbox
           .where('state')
           .anyOf('queued', 'retry')
           .sortBy('device_seq');
-        const next = candidates[0];
-        if (!next) return { kind: 'empty' as const };
-        if (next.next_try_at > Date.now()) {
-          return { kind: 'wait' as const, delayMs: next.next_try_at - Date.now() };
+        if (candidates.length === 0) return { kind: 'empty' as const };
+
+        const inFlight = await db.outbox.where('state').equals('sending').primaryKeys();
+        const pendingIds = new Set<string>([
+          ...inFlight.map(String),
+          ...candidates.map((c) => c.id),
+        ]);
+
+        // Respect explicit depends_on ordering without letting an unrelated retrying
+        // command freeze newer Gate-In / Gate-Out / survey.submit / photo.attach commands.
+        const ready = candidates.find((c) => {
+          if (c.next_try_at > now) return false;
+          const deps = c.depends_on ?? [];
+          return deps.every((depId) => !pendingIds.has(depId));
+        });
+
+        if (!ready) {
+          const earliestDue = Math.min(
+            ...candidates.map((c) => (c.next_try_at > now ? c.next_try_at - now : 250))
+          );
+          return { kind: 'wait' as const, delayMs: Math.max(50, earliestDue) };
         }
-        await db.outbox.update(next.id, { state: 'sending' });
-        return { kind: 'claimed' as const, row: next };
+
+        await db.outbox.update(ready.id, { state: 'sending' });
+        return { kind: 'claimed' as const, row: ready };
       });
 
       if (claim.kind === 'empty') {
@@ -454,6 +473,10 @@ export async function drain(): Promise<void> {
       }
 
       if (claim.kind === 'wait') {
+        // Still allow independent photo uploads to make progress while delayed commands back off.
+        if (uploadDrainHook) {
+          await uploadDrainHook();
+        }
         scheduleDrain(claim.delayMs);
         await notifyStatus();
         return;

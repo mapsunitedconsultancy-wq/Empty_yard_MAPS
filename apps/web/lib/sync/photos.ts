@@ -582,7 +582,10 @@ export async function drainPhotoUploads(opts?: {
           });
         }
 
-        if (row.hold_attach_until_release && !row.visit_id) {
+        // Re-read row after async upload so releaseSurveyPhotos() updates (visit_id,
+        // hold_attach_until_release: false) made while the JPEG was in flight are never missed.
+        const freshRow = (await db.uploads.get(row.photo_id)) ?? row;
+        if (freshRow.hold_attach_until_release && !freshRow.visit_id) {
           await db.uploads.update(row.photo_id, {
             state: 'saved',
             storage_uploaded: true,
@@ -592,24 +595,24 @@ export async function drainPhotoUploads(opts?: {
           return;
         }
 
-        const surveyCmdId = opts?.surveyCommandIdMap?.get(row.survey_id);
+        const surveyCmdId = opts?.surveyCommandIdMap?.get(freshRow.survey_id);
         const attachCmdId = await syncSend(
           'photo.attach',
           {
-            photo_id: row.photo_id,
-            survey_id: row.survey_id,
-            visit_id: row.visit_id,
-            slot_code: row.slot_code,
-            stage: row.stage ?? 'GATE_IN',
-            taken_place: row.taken_place ?? '',
-            storage_path: row.storage_path,
-            sha256: row.sha256,
-            bytes: row.bytes,
-            taken_at: row.taken_at,
-            source: row.source,
+            photo_id: freshRow.photo_id,
+            survey_id: freshRow.survey_id,
+            visit_id: freshRow.visit_id ?? row.visit_id ?? null,
+            slot_code: freshRow.slot_code,
+            stage: freshRow.stage ?? 'GATE_IN',
+            taken_place: freshRow.taken_place ?? '',
+            storage_path: freshRow.storage_path,
+            sha256: freshRow.sha256,
+            bytes: freshRow.bytes,
+            taken_at: freshRow.taken_at,
+            source: freshRow.source,
           },
           {
-            depotId: row.depot_id,
+            depotId: freshRow.depot_id,
             deviceId: opts?.deviceId ?? null,
             dependsOn: surveyCmdId ? [surveyCmdId] : [],
           }
@@ -731,7 +734,7 @@ export async function waitForSurveyPhotosSynced(
       return { uploaded: attachedCount, failed: 0, total: freshRows.length };
     }
 
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
 
   const finalRows = await db.uploads.where('survey_id').equals(surveyId).toArray();
