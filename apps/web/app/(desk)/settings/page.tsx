@@ -9,6 +9,7 @@ import { useDepotSession } from '@/components/providers';
 import { ReleaseLetterSettingsCard } from '@/components/settings/release-letter-settings-card';
 import { SecuritySettingsCard } from '@/components/settings/security-settings-card';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
+import { FullExcelDownloadButton } from '@/components/ui/full-excel-download-button';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useSettingsData } from '@/lib/data';
 import { formatIstDateTime } from '@/lib/domain/dates';
@@ -309,6 +310,7 @@ function SettingsInner() {
       </div>
 
       {tab === 'company' && (
+        <div className="space-y-4">
         <form onSubmit={handleSaveCompany} className="space-y-4 rounded-xl border border-[#E2DBD0] bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
@@ -365,6 +367,31 @@ function SettingsInner() {
             </button>
           </div>
         </form>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2DBD0] bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-w-xl">
+            <div className="text-sm font-semibold text-[#0A1628] dark:text-slate-100">
+              Full Software Data Export (Excel .xlsx)
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Download all depot records in a single multi-sheet Excel workbook (Summary, Empty Stock,
+              Containers, Visits, Gate Transactions, Surveys, Damages, Washing, M&amp;R, PTI,
+              Release Orders &amp; Letters, Charges, Invoices, Payments, LOLO Register, Parties,
+              Tariffs, Contracts, Equipment, Documents &amp; EDI). Money formatted in INR, dates in IST.
+            </p>
+          </div>
+          <FullExcelDownloadButton
+            depotId={activeDepotId}
+            label="Download Full Data (.xlsx)"
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#0A1628] px-4 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
+            onSuccess={(filename) => {
+              setErrMsg(null);
+              setNote(`Downloaded full depot Excel workbook: ${filename}`);
+            }}
+            onError={(msg) => setErrMsg(msg)}
+          />
+        </div>
+        </div>
       )}
 
       {tab === 'release-letter' && activeDepotId && (

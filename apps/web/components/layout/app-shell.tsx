@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Activity,
   ArrowDownToLine,
@@ -171,6 +171,67 @@ const ROUTE_TITLES: Record<string, { group: string; label: string }> = {
   '/settings': { group: 'Admin', label: 'Settings' },
 };
 
+function isNavItemActive(
+  href: string,
+  pathname: string,
+  searchParams: { get(name: string): string | null } | null
+): boolean {
+  const [basePath = href, queryStr] = href.split('?');
+  if (queryStr) {
+    if (pathname !== basePath) return false;
+    const target = new URLSearchParams(queryStr);
+    for (const [key, value] of target.entries()) {
+      if (searchParams?.get(key) !== value) return false;
+    }
+    return true;
+  }
+
+  // Never highlight a plain route alongside its query-scoped sibling item.
+  if (basePath === '/stock' && pathname === '/stock' && searchParams?.get('mode') === 'find') {
+    return false;
+  }
+  if (basePath === '/reports' && pathname === '/reports' && searchParams?.get('report') === 'lolo') {
+    return false;
+  }
+  if (basePath === '/settings' && pathname === '/settings' && searchParams?.get('tab') === 'roles') {
+    return false;
+  }
+
+  return pathname === basePath || (basePath === '/stock' && pathname.startsWith('/containers/'));
+}
+
+function SidebarNavItemLink({
+  item,
+  grpTitle,
+  pathname,
+  onNavigate,
+}: {
+  item: NavItem;
+  grpTitle: string;
+  pathname: string;
+  onNavigate: () => void;
+}) {
+  const searchParams = useSearchParams();
+  const active = isNavItemActive(item.href, pathname, searchParams);
+  const Icon = item.icon;
+  return (
+    <Link
+      href={item.href}
+      prefetch={grpTitle === 'TODAY' ? undefined : false}
+      onClick={onNavigate}
+      className={cn(
+        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+        active
+          ? 'bg-[#E88B2A] font-semibold text-[#0A1628]'
+          : 'text-slate-300 hover:bg-white/10 hover:text-white'
+      )}
+    >
+      <Icon className="h-3.5 w-3.5 shrink-0" />
+      <span className="truncate">{item.label}</span>
+    </Link>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -284,10 +345,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {!isCollapsed && (
                 <div className="mt-0.5 space-y-0.5">
                   {visibleItems.map((it) => {
-                    const basePath = it.href.split('?')[0] ?? it.href;
-                    const active =
-                      pathname === basePath ||
-                      (basePath === '/stock' && pathname.startsWith('/containers/'));
                     const Icon = it.icon;
 
                     if (!it.live) {
@@ -306,22 +363,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       );
                     }
 
+                    const fallbackActive = isNavItemActive(it.href, pathname, null);
                     return (
-                      <Link
+                      <Suspense
                         key={it.href}
-                        href={it.href}
-                        prefetch={grp.title === 'TODAY' ? undefined : false}
-                        onClick={() => setMobileMenuOpen(false)}
-                        className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                          active
-                            ? 'bg-[#E88B2A] font-semibold text-[#0A1628]'
-                            : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                        )}
+                        fallback={
+                          <Link
+                            href={it.href}
+                            prefetch={false}
+                            className={cn(
+                              'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                              fallbackActive
+                                ? 'bg-[#E88B2A] font-semibold text-[#0A1628]'
+                                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                            )}
+                          >
+                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">{it.label}</span>
+                          </Link>
+                        }
                       >
-                        <Icon className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">{it.label}</span>
-                      </Link>
+                        <SidebarNavItemLink
+                          item={it}
+                          grpTitle={grp.title}
+                          pathname={pathname}
+                          onNavigate={() => setMobileMenuOpen(false)}
+                        />
+                      </Suspense>
                     );
                   })}
                 </div>
