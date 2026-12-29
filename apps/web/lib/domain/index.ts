@@ -9,3 +9,4 @@ export * from './tariff';
 export * from './barcode';
 export * from './release-letter';
 export * from './mr-price';
+export * from './gate-out-survey';

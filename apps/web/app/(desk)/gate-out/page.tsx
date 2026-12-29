@@ -184,6 +184,14 @@ function GateOutContent() {
     () => pendingSurveyorGateOutQuery.data ?? [],
     [pendingSurveyorGateOutQuery.data]
   );
+  const pendingGateOutByVisit = useMemo(() => {
+    const m = new Map<string, PendingSurveyorGateOutRow>();
+    for (const sv of pendingSurveyorGateOuts) {
+      if (!m.has(sv.visit_id)) m.set(sv.visit_id, sv);
+    }
+    return m;
+  }, [pendingSurveyorGateOuts]);
+  const appliedSurveyIdRef = useRef<string | null>(null);
   const openRoLines = useMemo(
     () =>
       orders
@@ -804,30 +812,52 @@ function GateOutContent() {
     }
   }
 
-  function handleLoadSurveyorGateOut(sv: PendingSurveyorGateOutRow) {
+  function applySurveyorGateOutDetails(
+    sv: PendingSurveyorGateOutRow,
+    opts?: { jumpToStep?: number; force?: boolean }
+  ) {
+    if (!opts?.force && appliedSurveyIdRef.current === sv.survey_id) return;
+    appliedSurveyIdRef.current = sv.survey_id;
     setErrorMsg(null);
     setVisitId(sv.visit_id);
     const meta = sv.gate_out_meta;
     setAuthId('');
     if (meta?.release_order_line_id) {
       const exists = openRoLines.some((e) => e.line.id === meta.release_order_line_id);
-      setRoLineId(exists ? meta.release_order_line_id : '');
-    } else {
+      if (exists) setRoLineId(meta.release_order_line_id);
+      else if (opts?.force) setRoLineId('');
+    } else if (opts?.force) {
       setRoLineId('');
     }
-    setTruckNo(meta?.truck_no ? meta.truck_no.toUpperCase() : '');
-    setDriverName(meta?.driver_name ?? '');
-    setDriverMobile(meta?.driver_mobile ?? '');
-    setSealNo((meta?.seal_no ?? sv.seal_no ?? '').toUpperCase());
+    if (meta?.truck_no) setTruckNo(meta.truck_no.toUpperCase());
+    else if (opts?.force) setTruckNo('');
+    if (meta?.driver_name) setDriverName(meta.driver_name);
+    else if (opts?.force) setDriverName('');
+    if (meta?.driver_mobile) setDriverMobile(meta.driver_mobile);
+    else if (opts?.force) setDriverMobile('');
+    const nextSeal = (meta?.seal_no ?? sv.seal_no ?? '').toUpperCase();
+    if (nextSeal) setSealNo(nextSeal);
+    else if (opts?.force) setSealNo('');
     if (
       meta?.appointment_slot &&
       (APPOINTMENT_SLOTS as readonly string[]).includes(meta.appointment_slot)
     ) {
       setAppointmentSlot(meta.appointment_slot);
     }
-    setStep(3);
+    if (opts?.jumpToStep) setStep(opts.jumpToStep);
+
+    const detailsSummary = [
+      meta?.truck_no ? `Truck ${meta.truck_no.toUpperCase()}` : null,
+      meta?.driver_name ? meta.driver_name : null,
+      meta?.driver_mobile ? meta.driver_mobile : null,
+      nextSeal ? `Seal ${nextSeal}` : null,
+      meta?.appointment_slot ? `Slot ${meta.appointment_slot}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     setNoteMsg(
-      `Loaded Surveyor Gate-Out for ${formatContainerNo(sv.container_no)}${sv.survey_number ? ` (${sv.survey_number})` : ''} · ${sv.photo_count}/8 Gate-Out photos synced. Verify details, check photos, and release.`
+      `Loaded Surveyor Gate-Out for ${formatContainerNo(sv.container_no)}${sv.survey_number ? ` (${sv.survey_number})` : ''}${detailsSummary ? ` — ${detailsSummary}` : ''} · ${sv.photo_count}/8 photos synced.`
     );
     if (activeDepotId) {
       void queryClient.invalidateQueries({ queryKey: ['container-detail', activeDepotId] });
@@ -835,7 +865,22 @@ function GateOutContent() {
     }
   }
 
+  function handleLoadSurveyorGateOut(sv: PendingSurveyorGateOutRow) {
+    applySurveyorGateOutDetails(sv, { jumpToStep: 3, force: true });
+  }
+
+  // If the Desk already has a container selected when its Surveyor Gate-Out survey loads/arrives,
+  // auto-fill Check & Slot details once per survey_id without overwriting manual edits.
+  useEffect(() => {
+    if (!visitId || released) return;
+    const sv = pendingGateOutByVisit.get(visitId);
+    if (!sv || appliedSurveyIdRef.current === sv.survey_id) return;
+    applySurveyorGateOutDetails(sv, { force: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visitId, pendingGateOutByVisit, released]);
+
   function handleNextTruck() {
+    appliedSurveyIdRef.current = null;
     setReleased(null);
     setStep(1);
     setVisitId('');
@@ -906,11 +951,26 @@ function GateOutContent() {
                     {formatContainerNo(sv.container_no)}
                     {sv.slot_code ? ` · ${sv.slot_code}${sv.tier ? `-${sv.tier}` : ''}` : ''}
                   </div>
-                  <div className="truncate text-[11px] text-slate-500">
+                  <div className="truncate text-[11px] text-slate-600 dark:text-slate-300">
                     {sv.gate_out_meta?.release_order_no || 'Direct'} ·{' '}
-                    {sv.gate_out_meta?.truck_no || '—'} · {sv.photo_count}/8 photos
+                    {sv.gate_out_meta?.truck_no || 'No truck'} · {sv.photo_count}/8 photos
                     {sv.survey_number ? ` · ${sv.survey_number}` : ''}
                   </div>
+                  {(sv.gate_out_meta?.driver_name ||
+                    sv.gate_out_meta?.driver_mobile ||
+                    sv.gate_out_meta?.seal_no ||
+                    sv.gate_out_meta?.appointment_slot) && (
+                    <div className="truncate text-[10px] text-slate-500">
+                      {[
+                        sv.gate_out_meta?.driver_name,
+                        sv.gate_out_meta?.driver_mobile,
+                        sv.gate_out_meta?.seal_no ? `Seal ${sv.gate_out_meta.seal_no}` : null,
+                        sv.gate_out_meta?.appointment_slot,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1375,11 +1435,17 @@ function GateOutContent() {
                             key={c.visit_id}
                             role="button"
                             tabIndex={0}
-                            onClick={() => setVisitId(c.visit_id)}
+                            onClick={() => {
+                              const sv = pendingGateOutByVisit.get(c.visit_id);
+                              if (sv) applySurveyorGateOutDetails(sv, { force: true });
+                              else setVisitId(c.visit_id);
+                            }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
-                                setVisitId(c.visit_id);
+                                const sv = pendingGateOutByVisit.get(c.visit_id);
+                                if (sv) applySurveyorGateOutDetails(sv, { force: true });
+                                else setVisitId(c.visit_id);
                               }
                             }}
                             className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-3 ${
@@ -1403,6 +1469,11 @@ function GateOutContent() {
                                 {(outCounts[c.visit_id] ?? 0) > 0 && (
                                   <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
                                     {outCounts[c.visit_id]}/8 Out photos
+                                  </span>
+                                )}
+                                {pendingGateOutByVisit.has(c.visit_id) && (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                    Surveyor data ready
                                   </span>
                                 )}
                               </div>
