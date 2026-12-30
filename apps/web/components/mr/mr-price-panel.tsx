@@ -199,7 +199,14 @@ export function MrPricePanel({
       void drain();
       const res = await waitForOutboxResult(cmdId);
       if (res?.state === 'rejected' || res?.state === 'needs_attention') {
-        setFormError(res.last_error ?? 'Server refused this action.');
+        const rawErr = res.last_error ?? 'Server refused this action.';
+        const errCode = res.result?.code ?? '';
+        if (errCode === 'PRICE_LOCKED' || /PRICE_LOCKED/i.test(rawErr)) {
+          setFormError('This price is already approved and locked');
+          await onRefresh();
+        } else {
+          setFormError(rawErr);
+        }
         return;
       }
       resetForm();
@@ -495,6 +502,41 @@ export function MrPricePanel({
         <span className="text-[11px] text-slate-500">GST is added on the invoice</span>
       </div>
 
+      {/* Locked Badge (shown whenever price_locked = true or step is approved/invoiced) */}
+      {locked && (
+        <div
+          data-testid="mr-locked-badge"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+        >
+          <div className="inline-flex items-center gap-1.5 font-semibold">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+            <span>
+              Final price locked: {finalPaise !== null ? formatRupeesWhole(finalPaise) : '—'}
+            </span>
+          </div>
+          <span className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90">
+            {estimate.approver_name
+              ? `Approved by ${
+                  estimate.approver_name.toUpperCase() === 'AUTO_LIMIT'
+                    ? 'Auto-Approve Limit'
+                    : estimate.approver_name
+                }`
+              : 'Approved'}
+            {estimate.decided_at ? ` · ${formatIstDateTime(estimate.decided_at)} IST` : ''}
+          </span>
+        </div>
+      )}
+
+      {/* Error / refusal banner stays visible even after refresh switches to locked state */}
+      {formError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs font-medium text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300"
+        >
+          {formError}
+        </div>
+      )}
+
       {/* Actions */}
       {!locked && step !== 'rejected' && (
         <div className="space-y-3">
@@ -534,43 +576,40 @@ export function MrPricePanel({
             )}
             <button
               type="button"
+              disabled={busy !== null}
               onClick={() => {
                 setMode(mode === 'line' ? 'none' : 'line');
                 setFormError(null);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800"
             >
               <MessageSquare className="h-3.5 w-3.5" /> Line gave another price
             </button>
             {step === 'line_price' && (
               <button
                 type="button"
+                disabled={busy !== null}
                 onClick={() => {
                   setMode(mode === 'counter' ? 'none' : 'counter');
                   setFormError(null);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800"
               >
                 <ArrowLeftRight className="h-3.5 w-3.5" /> Counter
               </button>
             )}
             <button
               type="button"
+              disabled={busy !== null}
               onClick={() => {
                 setMode(mode === 'reject' ? 'none' : 'reject');
                 setFormError(null);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-800 dark:bg-slate-900 dark:text-red-300"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:bg-slate-900 dark:text-red-300"
             >
               <Ban className="h-3.5 w-3.5" /> Line refused
             </button>
           </div>
-
-          {formError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-2 text-xs font-medium text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300">
-              {formError}
-            </div>
-          )}
 
           {mode === 'line' && (
             <form

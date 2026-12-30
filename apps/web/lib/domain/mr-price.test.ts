@@ -224,4 +224,48 @@ describe('M&R price negotiation domain rules', () => {
     expect(validateRejectReason(est, '   ').code).toBe('REASON_REQUIRED');
     expect(validateRejectReason(est, 'Owner will scrap container').ok).toBe(true);
   });
+
+  it('handles Rs 800 line offer -> Line agreed, line accepts quote, and auto-limit approval as locked states', () => {
+    // 1. Line offer Rs 800 (80,000 paise) -> Line agreed locks at Rs 800
+    const offered = makeBaseEstimate({
+      status: 'sent',
+      price_step: 'line_price',
+      total_paise: 120_000,
+      quoted_paise: 120_000,
+      line_offer_paise: 80_000,
+      last_offer_side: 'line',
+    });
+    expect(isMrPriceLocked(offered)).toBe(false);
+    const accepted800 = makeBaseEstimate({
+      ...offered,
+      status: 'approved',
+      price_step: 'approved',
+      final_paise: 80_000,
+      approved_paise: 80_000,
+      price_locked: true,
+      approver_name: 'Ravi',
+      decided_at: '2026-12-30T12:00:00Z',
+    });
+    expect(isMrPriceLocked(accepted800)).toBe(true);
+    expect(getFinalPaise(accepted800)).toBe(80_000);
+
+    // 2. Auto-approve limit or invoiced step also locks
+    const autoApproved = makeBaseEstimate({
+      status: 'approved',
+      price_step: 'approved',
+      final_paise: 75_000,
+      approved_paise: 75_000,
+      price_locked: true,
+      approver_name: 'AUTO_LIMIT',
+    });
+    expect(isMrPriceLocked(autoApproved)).toBe(true);
+    const invoiced = makeBaseEstimate({
+      status: 'approved',
+      price_step: 'invoiced',
+      final_paise: 75_000,
+      price_locked: false,
+      invoice_id: 'inv-99',
+    });
+    expect(isMrPriceLocked(invoiced)).toBe(true);
+  });
 });
