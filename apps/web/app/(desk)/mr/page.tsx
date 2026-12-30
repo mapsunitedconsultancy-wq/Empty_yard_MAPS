@@ -15,6 +15,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { waitForOutboxResult } from '@/components/billing/outbox-wait';
 import { MrPricePanel, MrStepChip } from '@/components/mr/mr-price-panel';
 import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
@@ -92,6 +93,7 @@ export default function MrEstimatesPage() {
   const [stageFilter, setStageFilter] = useState<PriceStageFilter>('all');
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
@@ -331,11 +333,28 @@ export default function MrEstimatesPage() {
     type: 'estimate.send' | 'repair.start',
     estimateId: string
   ) {
-    if (!activeDepotId) return;
-    await syncSend(type, { estimate_id: estimateId }, { depotId: activeDepotId });
-    void drain();
-    setNote(type === 'estimate.send' ? 'Quote sent to line — syncing.' : 'Repair job started — syncing.');
-    setTimeout(() => void refreshMr(), 1000);
+    if (!activeDepotId || busyActionId) return;
+    setBusyActionId(estimateId);
+    try {
+      const cmdId = await syncSend(type, { estimate_id: estimateId }, { depotId: activeDepotId });
+      void drain();
+      const res = await waitForOutboxResult(cmdId);
+      if (res?.state === 'rejected' || res?.state === 'needs_attention') {
+        const rawErr = res.last_error ?? 'Server refused this action.';
+        const errCode = res.result?.code ?? '';
+        setNote(
+          errCode === 'PRICE_LOCKED' || /PRICE_LOCKED/i.test(rawErr)
+            ? 'This price is already approved and locked'
+            : rawErr
+        );
+        await refreshMr();
+        return;
+      }
+      setNote(type === 'estimate.send' ? 'Quote sent to line — syncing.' : 'Repair job started — syncing.');
+      await refreshMr();
+    } finally {
+      setBusyActionId(null);
+    }
   }
 
   async function handleRepairDone(repairJobId: string) {
@@ -774,13 +793,14 @@ export default function MrEstimatesPage() {
                           >
                             {isSel ? 'Hide' : 'Price'}
                           </button>
-                          {step === 'quoted' && est.status === 'draft' && (
+                          {!locked && step === 'quoted' && est.status === 'draft' && (
                             <button
                               type="button"
+                              disabled={busyActionId === est.id}
                               onClick={() => void runQuickCmd('estimate.send', est.id)}
-                              className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white"
+                              className="inline-flex items-center gap-1 rounded bg-[#0A1628] px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
                             >
-                              <Send className="h-3 w-3" /> Send
+                              <Send className="h-3 w-3" /> {busyActionId === est.id ? 'Sending…' : 'Send'}
                             </button>
                           )}
                           {(step === 'approved' || step === 'invoiced') &&
