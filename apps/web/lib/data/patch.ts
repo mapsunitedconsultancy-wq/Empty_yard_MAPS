@@ -66,6 +66,8 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['release-letters', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['photo-archive', depotId] });
       break;
     case 'letter.changed':
     case 'letter.issued':

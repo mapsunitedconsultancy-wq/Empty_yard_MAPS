@@ -272,7 +272,17 @@ export default function SurveysPage() {
                       </td>
                       <td className="px-2.5 py-2.5">{s.line_name ?? '—'}</td>
                       <td className="px-2.5 py-2.5 whitespace-nowrap">
-                        {formatKindLabel(s.kind)}
+                        <span
+                          className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                            s.kind === 'gate_out'
+                              ? 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-200'
+                              : s.kind === 'gate_in'
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {formatKindLabel(s.kind)}
+                        </span>
                       </td>
                       <td className="px-2.5 py-2.5 whitespace-nowrap">
                         <span
@@ -339,7 +349,7 @@ export default function SurveysPage() {
                           >
                             <Download className="h-3 w-3 text-[#E88B2A]" /> Gate Pass
                           </a>
-                        ) : s.visit_id ? (
+                        ) : s.kind !== 'gate_out' && s.visit_id ? (
                           <Link
                             href={`/gate-in?visit=${encodeURIComponent(s.visit_id)}`}
                             title="Verify surveyor details and issue Gate Pass at Desk"
@@ -357,13 +367,15 @@ export default function SurveysPage() {
                             <Printer className="h-3 w-3" /> EIR
                           </a>
                         ) : null}
-                        <a
-                          href={`/api/docs/survey/${encodeURIComponent(s.id)}?download=1`}
-                          title="Download Survey Report PDF"
-                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
-                        >
-                          <FileText className="h-3 w-3 text-teal-600" /> Survey PDF
-                        </a>
+                        {s.survey_id ? (
+                          <a
+                            href={`/api/docs/survey/${encodeURIComponent(s.survey_id)}?download=1`}
+                            title="Download Survey Report PDF"
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-800"
+                          >
+                            <FileText className="h-3 w-3 text-teal-600" /> Survey PDF
+                          </a>
+                        ) : null}
                         {showCharges && s.visit_id && (
                           <a
                             href={`/api/docs/charges-statement/${encodeURIComponent(s.visit_id)}?download=1`}

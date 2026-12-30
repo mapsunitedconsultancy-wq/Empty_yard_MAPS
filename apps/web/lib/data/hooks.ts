@@ -1528,13 +1528,22 @@ export function useSurveysList(depotId: string | null) {
     staleTime: 15_000,
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
-      const [svRes, profRes] = await Promise.all([
+      const [svRes, gtOutRes, profRes] = await Promise.all([
         supabase
           .from('surveys')
           .select(
-            'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, surveyor_id, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, photos_due_at, status, out_at, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+            'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, surveyor_id, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
           )
           .eq('depot_id', depotId!)
+          .order('occurred_at', { ascending: false })
+          .limit(150),
+        supabase
+          .from('gate_transactions')
+          .select(
+            'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+          )
+          .eq('depot_id', depotId!)
+          .eq('direction', 'out')
           .order('occurred_at', { ascending: false })
           .limit(150),
         supabase.from('profiles').select('user_id, full_name').eq('active', true),
@@ -1542,6 +1551,7 @@ export function useSurveysList(depotId: string | null) {
       if (svRes.error) throw svRes.error;
 
       const rawRows = svRes.data ?? [];
+      const rawGtOuts = gtOutRes.error ? [] : (gtOutRes.data ?? []);
       const profMap = new Map<string, string>();
       if (!profRes.error) {
         for (const p of profRes.data ?? []) {
@@ -1549,12 +1559,17 @@ export function useSurveysList(depotId: string | null) {
         }
       }
 
-      // Compute accurate photo counts across both visit_id and owner_id = survey.id
+      // Compute accurate photo counts across both visit_id and owner_id = survey.id, segmented by stage.
       const surveyIds = rawRows.map((r) => String(r.id));
       const visitIds = Array.from(
-        new Set(rawRows.map((r) => (r.visit_id ? String(r.visit_id) : '')).filter(Boolean))
+        new Set([
+          ...rawRows.map((r) => (r.visit_id ? String(r.visit_id) : '')),
+          ...rawGtOuts.map((g) => (g.visit_id ? String(g.visit_id) : '')),
+        ].filter(Boolean))
       );
-      const visitPhotoSets = new Map<string, Set<string>>();
+      const visitInPhotoSets = new Map<string, Set<string>>();
+      const visitOutPhotoSets = new Map<string, Set<string>>();
+      const visitAllPhotoSets = new Map<string, Set<string>>();
       const surveyPhotoSets = new Map<string, Set<string>>();
       const addTo = (m: Map<string, Set<string>>, k: string, v: string) => {
         let s = m.get(k);
@@ -1564,13 +1579,17 @@ export function useSurveysList(depotId: string | null) {
         }
         s.add(v);
       };
+      const isOutStage = (stage: unknown) => {
+        const s = String(stage ?? '').trim().toUpperCase();
+        return s === 'GATE_OUT' || s === 'OUT';
+      };
 
       const photoReqs = [];
       if (visitIds.length > 0) {
         photoReqs.push(
           supabase
             .from('photos')
-            .select('id, visit_id, owner_id')
+            .select('id, visit_id, owner_id, stage')
             .eq('depot_id', depotId!)
             .eq('is_current', true)
             .in('visit_id', visitIds)
@@ -1580,7 +1599,7 @@ export function useSurveysList(depotId: string | null) {
         photoReqs.push(
           supabase
             .from('photos')
-            .select('id, visit_id, owner_id')
+            .select('id, visit_id, owner_id, stage')
             .eq('depot_id', depotId!)
             .eq('is_current', true)
             .in('owner_id', surveyIds)
@@ -1591,38 +1610,57 @@ export function useSurveysList(depotId: string | null) {
         for (const res of results) {
           for (const ph of res.data ?? []) {
             const pId = String(ph.id);
-            if (ph.visit_id) addTo(visitPhotoSets, String(ph.visit_id), pId);
+            if (ph.visit_id) {
+              const vId = String(ph.visit_id);
+              addTo(visitAllPhotoSets, vId, pId);
+              if (isOutStage(ph.stage)) addTo(visitOutPhotoSets, vId, pId);
+              else addTo(visitInPhotoSets, vId, pId);
+            }
             if (ph.owner_id) addTo(surveyPhotoSets, String(ph.owner_id), pId);
           }
         }
       }
 
-      return rawRows.map((r) => {
-        const visitObj = (Array.isArray(r.visit) ? r.visit[0] : r.visit) as {
-          id?: string;
-          photo_status?: string;
-          photos_due_at?: string | null;
-          status?: string;
-          out_at?: string | null;
-          container?: {
-            number?: string;
-            iso_code?: string | null;
-            owner?: { name?: string; short_name?: string | null } | Array<{ name?: string; short_name?: string | null }> | null;
-          } | Array<{
-            number?: string;
-            iso_code?: string | null;
-            owner?: { name?: string; short_name?: string | null } | Array<{ name?: string; short_name?: string | null }> | null;
-          }> | null;
-          placements?: Array<{
-            removed_at?: string | null;
-            slot?: { code?: string } | Array<{ code?: string }> | null;
-          }>;
-          gate_transactions?: Array<{
-            direction: string;
-            gate_pass_no: string | null;
-            eir_no: string | null;
-          }>;
-        } | null;
+      type VisitRel = {
+        id?: string;
+        photo_status?: string;
+        photos_due_at?: string | null;
+        status?: string;
+        out_at?: string | null;
+        grade?: string | null;
+        container?: {
+          number?: string;
+          iso_code?: string | null;
+          owner?: { name?: string; short_name?: string | null } | Array<{ name?: string; short_name?: string | null }> | null;
+        } | Array<{
+          number?: string;
+          iso_code?: string | null;
+          owner?: { name?: string; short_name?: string | null } | Array<{ name?: string; short_name?: string | null }> | null;
+        }> | null;
+        placements?: Array<{
+          removed_at?: string | null;
+          slot?: { code?: string } | Array<{ code?: string }> | null;
+        }>;
+        gate_transactions?: Array<{
+          direction: string;
+          gate_pass_no: string | null;
+          eir_no: string | null;
+        }>;
+      } | null;
+
+      const gateOutSurveyVisits = new Set<string>();
+      const gateInSurveyIdByVisit = new Map<string, string>();
+      for (const r of rawRows) {
+        if (!r.visit_id) continue;
+        const vId = String(r.visit_id);
+        if (r.kind === 'gate_out') gateOutSurveyVisits.add(vId);
+        if (r.kind === 'gate_in' && !gateInSurveyIdByVisit.has(vId)) {
+          gateInSurveyIdByVisit.set(vId, String(r.id));
+        }
+      }
+
+      const surveyRows = rawRows.map((r) => {
+        const visitObj = (Array.isArray(r.visit) ? r.visit[0] : r.visit) as VisitRel;
 
         const cRel = visitObj?.container;
         const cObj = Array.isArray(cRel) ? cRel[0] : cRel;
@@ -1637,16 +1675,22 @@ export function useSurveysList(depotId: string | null) {
 
         const targetDir = r.kind === 'gate_out' ? 'out' : 'in';
         const gts = visitObj?.gate_transactions ?? [];
-        const matchTx = gts.find((t) => t.direction === targetDir) ?? gts[0] ?? null;
+        const matchTx = gts.find((t) => t.direction === targetDir) ?? (targetDir === 'in' ? gts[0] : null) ?? null;
 
         const combined = new Set<string>();
         if (r.visit_id) {
-          for (const pid of visitPhotoSets.get(String(r.visit_id)) ?? []) combined.add(pid);
+          const vId = String(r.visit_id);
+          const stageSet =
+            r.kind === 'gate_out'
+              ? (visitOutPhotoSets.get(vId) ?? new Set<string>())
+              : (visitInPhotoSets.get(vId) ?? visitAllPhotoSets.get(vId) ?? new Set<string>());
+          for (const pid of stageSet) combined.add(pid);
         }
         for (const pid of surveyPhotoSets.get(String(r.id)) ?? []) combined.add(pid);
 
         return {
           id: String(r.id),
+          survey_id: String(r.id) as string | null,
           visit_id: (r.visit_id as string | null) ?? null,
           pending_container_no: (r.pending_container_no as string | null) ?? null,
           kind: String(r.kind),
@@ -1676,7 +1720,66 @@ export function useSurveysList(depotId: string | null) {
               }
             : null,
         };
-      }).filter((r) => !(r.slot_code === null && r.visit?.status === 'Closed'));
+      });
+
+      // Ensure every completed Gate-Out also shows as its own explicit "Gate-Out" row
+      // in EIR & Surveys even when Gate-Out was completed at the desk without a separate
+      // gate_out survey row.
+      const syntheticGateOutRows = rawGtOuts
+        .filter((gt) => gt.visit_id && !gateOutSurveyVisits.has(String(gt.visit_id)))
+        .map((gt) => {
+          const visitObj = (Array.isArray(gt.visit) ? gt.visit[0] : gt.visit) as VisitRel;
+          const vId = String(gt.visit_id);
+          const cRel = visitObj?.container;
+          const cObj = Array.isArray(cRel) ? cRel[0] : cRel;
+          const oRel = cObj?.owner;
+          const oObj = Array.isArray(oRel) ? oRel[0] : oRel;
+          const activePl =
+            (visitObj?.placements ?? []).find((p) => !p.removed_at) ??
+            (visitObj?.placements ?? [])[0] ??
+            null;
+          const slotRel = activePl?.slot;
+          const slotObj = Array.isArray(slotRel) ? slotRel[0] : slotRel;
+          const outPhotos = visitOutPhotoSets.get(vId)?.size ?? 0;
+          const allPhotos = visitAllPhotoSets.get(vId)?.size ?? 0;
+
+          return {
+            id: `gt-out-${String(gt.id)}`,
+            survey_id: gateInSurveyIdByVisit.get(vId) ?? null,
+            visit_id: vId,
+            pending_container_no: null as string | null,
+            kind: 'gate_out',
+            mode: 'desk',
+            grade: String(visitObj?.grade ?? 'A'),
+            condition: 'Sound',
+            cleanliness: 'clean',
+            remarks: '',
+            send_to: null as string | null,
+            number: null as string | null,
+            occurred_at: String(gt.completed_at ?? gt.occurred_at),
+            is_late_flagged: false,
+            surveyor_name: gt.clerk_id ? (profMap.get(String(gt.clerk_id)) ?? 'Gate Desk') : 'Gate Desk',
+            line_name: oObj?.short_name ?? oObj?.name ?? null,
+            slot_code: slotObj?.code ?? null,
+            gate_pass_no: (gt.gate_pass_no as string | null) ?? null,
+            eir_no: (gt.eir_no as string | null) ?? null,
+            photo_count: outPhotos > 0 ? outPhotos : allPhotos,
+            photos_due_at: visitObj?.photos_due_at ?? null,
+            out_at: visitObj?.out_at ?? String(gt.completed_at ?? gt.occurred_at),
+            visit: visitObj
+              ? {
+                  id: visitObj.id,
+                  photo_status: visitObj.photo_status,
+                  status: visitObj.status,
+                  container: cObj ? { number: cObj.number, iso_code: cObj.iso_code } : null,
+                }
+              : null,
+          };
+        });
+
+      return [...surveyRows, ...syntheticGateOutRows]
+        .filter((r) => !(r.kind !== 'gate_out' && r.slot_code === null && r.visit?.status === 'Closed'))
+        .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime());
     },
   });
 }

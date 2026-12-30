@@ -250,7 +250,23 @@ export async function buildVisitBundleEntries(
     }
   }
 
-  const primarySurvey = surveys.find((s) => s.kind === 'gate_in') ?? surveys[0] ?? null;
+  const gateInSurvey = surveys.find((s) => s.kind === 'gate_in') ?? surveys.find((s) => s.kind !== 'gate_out') ?? null;
+  const gateOutSurvey = surveys.find((s) => s.kind === 'gate_out') ?? null;
+  const surveyExports: Array<{ survey: { id: string; number: string | null; kind: string }; dirTag: string; label: string }> = [];
+  if (gateInSurvey) {
+    surveyExports.push({
+      survey: gateInSurvey,
+      dirTag: gateOutSurvey ? '_IN' : '',
+      label: 'Gate-In Survey Report',
+    });
+  }
+  if (gateOutSurvey) {
+    surveyExports.push({
+      survey: gateOutSurvey,
+      dirTag: '_OUT',
+      label: 'Gate-Out Survey Report',
+    });
+  }
 
   const surveyIds = surveys.map((s) => s.id);
   const photosQuery = supabase
@@ -287,31 +303,33 @@ export async function buildVisitBundleEntries(
   const includedPhotos: Array<{ file: string; stage: string; slot_code: string; sha256: string | null }> = [];
   const reportTasks: Array<Promise<void>> = [];
 
-  // 01. Survey Report PDF (Gate-In)
-  if (primarySurvey) {
-    reportTasks.push(
-      (async () => {
-        const data = await loadGateDocPdfData('survey', primarySurvey.id, userEmail, false);
-        if (!data) {
-          missingReports.push('Survey Report (data unavailable)');
-          return;
-        }
-        const bytes = await renderPdfBytes(
-          React.createElement(SurveyReportDocument, { data }),
-          () =>
-            React.createElement(SurveyReportDocument, {
-              data: { ...data, photos: data.photos.map((p) => ({ ...p, url: null })) },
-            })
-        );
-        if (!bytes) {
-          missingReports.push('Survey Report (render failed)');
-          return;
-        }
-        const fileName = `${folder}reports/01_Survey_${safeFileSegment(data.surveyNumber ?? primarySurvey.id.slice(0, 8))}.pdf`;
-        entries.push({ name: fileName, data: bytes, date: new Date(data.occurredAt || now) });
-        includedReports.push(fileName);
-      })()
-    );
+  // 01. Survey Report PDFs (Gate-In and, when recorded, Gate-Out)
+  if (surveyExports.length > 0) {
+    for (const item of surveyExports) {
+      reportTasks.push(
+        (async () => {
+          const data = await loadGateDocPdfData('survey', item.survey.id, userEmail, false);
+          if (!data) {
+            missingReports.push(`${item.label} (data unavailable)`);
+            return;
+          }
+          const bytes = await renderPdfBytes(
+            React.createElement(SurveyReportDocument, { data }),
+            () =>
+              React.createElement(SurveyReportDocument, {
+                data: { ...data, photos: data.photos.map((p) => ({ ...p, url: null })) },
+              })
+          );
+          if (!bytes) {
+            missingReports.push(`${item.label} (render failed)`);
+            return;
+          }
+          const fileName = `${folder}reports/01_Survey${item.dirTag}_${safeFileSegment(data.surveyNumber ?? item.survey.id.slice(0, 8))}.pdf`;
+          entries.push({ name: fileName, data: bytes, date: new Date(data.occurredAt || now) });
+          includedReports.push(fileName);
+        })()
+      );
+    }
   } else {
     missingReports.push('Survey Report (not yet submitted)');
   }
