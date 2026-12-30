@@ -169,6 +169,11 @@ function GatePassCopy({
               <Text style={{ fontSize: 6.5, fontFamily: 'NotoSansMono', color: COLORS.slateMid }}>
                 Ref: {qrCode}
               </Text>
+              {data.source === 'excel_backup' && (
+                <Text style={{ fontSize: 6.2, fontFamily: 'Inter', color: '#B45309', fontWeight: 700 }}>
+                  Entered from backup sheet · paper no. {passNo}
+                </Text>
+              )}
             </View>
           </View>
 

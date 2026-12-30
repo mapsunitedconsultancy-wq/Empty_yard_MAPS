@@ -599,16 +599,36 @@ export function useContainerDetail(depotId: string | null, rawContainerNo: strin
           .select('id, tier, placed_at, removed_at, verified, slot:slots(code)')
           .eq('visit_id', currentVisit.id)
           .order('placed_at', { ascending: false }),
-        supabase
-          .from('gate_transactions')
-          .select('id, direction, gate, lane, truck_no, driver_name, gate_pass_no, eir_no, occurred_at, completed_at')
-          .eq('visit_id', currentVisit.id)
-          .order('occurred_at', { ascending: false }),
-        supabase
-          .from('surveys')
-          .select('id, kind, mode, grade, condition, cleanliness, remarks, send_to, number, occurred_at, is_late_flagged')
-          .eq('visit_id', currentVisit.id)
-          .order('occurred_at', { ascending: false }),
+        (async () => {
+          const withRef = await supabase
+            .from('gate_transactions')
+            .select('id, direction, gate, lane, truck_no, driver_name, gate_pass_no, eir_no, occurred_at, completed_at, backup_ref')
+            .eq('visit_id', currentVisit.id)
+            .order('occurred_at', { ascending: false });
+          if (withRef.error?.message?.includes('backup_ref')) {
+            return supabase
+              .from('gate_transactions')
+              .select('id, direction, gate, lane, truck_no, driver_name, gate_pass_no, eir_no, occurred_at, completed_at')
+              .eq('visit_id', currentVisit.id)
+              .order('occurred_at', { ascending: false });
+          }
+          return withRef;
+        })(),
+        (async () => {
+          const withRef = await supabase
+            .from('surveys')
+            .select('id, kind, mode, grade, condition, cleanliness, remarks, send_to, number, occurred_at, is_late_flagged, backup_ref')
+            .eq('visit_id', currentVisit.id)
+            .order('occurred_at', { ascending: false });
+          if (withRef.error?.message?.includes('backup_ref')) {
+            return supabase
+              .from('surveys')
+              .select('id, kind, mode, grade, condition, cleanliness, remarks, send_to, number, occurred_at, is_late_flagged')
+              .eq('visit_id', currentVisit.id)
+              .order('occurred_at', { ascending: false });
+          }
+          return withRef;
+        })(),
         supabase
           .from('photos')
           .select('id, slot_code, stage, storage_path, taken_at, source, is_current, verified_at, bytes')
@@ -3902,6 +3922,241 @@ export function useEmptyInCandidates(depotId: string | null) {
           gateInDone: gateInDoneVisits.has(visitId) && Boolean(slotObj?.code),
         };
       });
+    },
+  });
+}
+
+// ---------- Task 4.4: Maintenance mode, continuity packs & Excel import ----------
+
+export interface ContinuityPackRow {
+  id: string;
+  depot_id: string;
+  made_at: string;
+  made_by: string | null;
+  template_version: string;
+  snapshot_event_seq: number | null;
+  number_range_from: number | null;
+  number_range_to: number | null;
+  ranges: Record<string, { prefix: string; from: number; to: number }> | null;
+  file_path: string | null;
+  sha256: string | null;
+  maintenance_window_id: string | null;
+  last_downloaded_at: string | null;
+  last_downloaded_by: string | null;
+  downloads: Array<{ user_id: string; name: string; at: string }> | null;
+}
+
+export function useContinuityPacks(depotId: string | null) {
+  return useQuery({
+    queryKey: ['continuity-packs', depotId],
+    enabled: Boolean(depotId),
+    staleTime: 30_000,
+    queryFn: async (): Promise<ContinuityPackRow[]> => {
+      if (!depotId) return [];
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('continuity_packs')
+        .select('*')
+        .eq('depot_id', depotId)
+        .order('made_at', { ascending: false })
+        .limit(30);
+      if (error) {
+        if (error.message.includes('does not exist') || error.code === '42P01') return [];
+        throw error;
+      }
+      return (data ?? []) as ContinuityPackRow[];
+    },
+  });
+}
+
+export interface MaintenanceWindowRow {
+  id: string;
+  depot_id: string;
+  kind: 'planned' | 'outage';
+  starts_at: string;
+  ends_at: string | null;
+  message: string | null;
+  status: 'scheduled' | 'active' | 'closed' | 'cancelled';
+  announced_by: string | null;
+  closed_by: string | null;
+  created_at: string;
+}
+
+export function useMaintenanceWindows(depotId: string | null) {
+  return useQuery({
+    queryKey: ['maintenance-windows', depotId],
+    enabled: Boolean(depotId),
+    staleTime: 30_000,
+    queryFn: async (): Promise<MaintenanceWindowRow[]> => {
+      if (!depotId) return [];
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('maintenance_windows')
+        .select('*')
+        .eq('depot_id', depotId)
+        .order('starts_at', { ascending: false })
+        .limit(30);
+      if (error) {
+        if (error.message.includes('does not exist') || error.code === '42P01') return [];
+        throw error;
+      }
+      return (data ?? []) as MaintenanceWindowRow[];
+    },
+  });
+}
+
+export interface ImportBatchRow {
+  id: string;
+  depot_id: string;
+  pack_id: string | null;
+  maintenance_window_id: string | null;
+  file_name: string;
+  file_sha256: string;
+  storage_path: string | null;
+  template_version: string | null;
+  uploaded_by: string | null;
+  status: string;
+  counts: Record<string, number> | null;
+  reconciliation: Record<string, unknown> | null;
+  dry_run_at: string | null;
+  applied_at: string | null;
+  applied_by: string | null;
+  created_at: string;
+}
+
+export function useImportBatches(depotId: string | null) {
+  return useQuery({
+    queryKey: ['import-batches', depotId],
+    enabled: Boolean(depotId),
+    staleTime: 15_000,
+    queryFn: async (): Promise<ImportBatchRow[]> => {
+      if (!depotId) return [];
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('import_batches')
+        .select('*')
+        .eq('depot_id', depotId)
+        .order('created_at', { ascending: false })
+        .limit(30);
+      if (error) {
+        if (error.message.includes('does not exist') || error.code === '42P01') return [];
+        throw error;
+      }
+      return (data ?? []) as ImportBatchRow[];
+    },
+  });
+}
+
+export interface ImportRowDetail {
+  id: string;
+  batch_id: string;
+  sheet: string;
+  sheet_order: number;
+  row_no: number;
+  row_key: string;
+  data: Record<string, unknown>;
+  occurred_at: string | null;
+  status: string;
+  command_id: string | null;
+  error_message: string | null;
+  entered_by_name: string | null;
+  edited_by: string | null;
+  edited_at: string | null;
+}
+
+export interface ImportConflictDetail {
+  id: string;
+  row_id: string;
+  code: string;
+  detail: string;
+  resolution: string | null;
+  reason: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+}
+
+export function useImportBatchDetail(batchId: string | null) {
+  return useQuery({
+    queryKey: ['import-batch-detail', batchId],
+    enabled: Boolean(batchId),
+    staleTime: 5_000,
+    queryFn: async (): Promise<{
+      batch: ImportBatchRow | null;
+      rows: ImportRowDetail[];
+      conflicts: ImportConflictDetail[];
+    }> => {
+      if (!batchId) return { batch: null, rows: [], conflicts: [] };
+      const supabase = getSupabaseBrowserClient();
+      const [batchRes, rowsRes] = await Promise.all([
+        supabase.from('import_batches').select('*').eq('id', batchId).maybeSingle(),
+        supabase
+          .from('import_rows')
+          .select('*')
+          .eq('batch_id', batchId)
+          .order('occurred_at', { ascending: true, nullsFirst: false })
+          .order('sheet_order', { ascending: true })
+          .order('row_no', { ascending: true }),
+      ]);
+      const rows = (rowsRes.data ?? []) as ImportRowDetail[];
+      let conflicts: ImportConflictDetail[] = [];
+      if (rows.length > 0) {
+        const { data: cData } = await supabase
+          .from('import_conflicts')
+          .select('*')
+          .in(
+            'row_id',
+            rows.map((r) => r.id)
+          )
+          .order('created_at', { ascending: true });
+        conflicts = (cData ?? []) as ImportConflictDetail[];
+      }
+      return {
+        batch: (batchRes.data ?? null) as ImportBatchRow | null,
+        rows,
+        conflicts,
+      };
+    },
+  });
+}
+
+/** Suggests the quietest IST hour (0..23) from gate_transactions of the last 30 days. */
+export function useQuietestHour(depotId: string | null) {
+  return useQuery({
+    queryKey: ['quietest-hour', depotId],
+    enabled: Boolean(depotId),
+    staleTime: 5 * 60_000,
+    queryFn: async (): Promise<{ hourIst: number; count: number; label: string }> => {
+      if (!depotId) return { hourIst: 2, count: 0, label: '02:00–03:00 IST' };
+      const supabase = getSupabaseBrowserClient();
+      const since = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
+      const { data } = await supabase
+        .from('gate_transactions')
+        .select('occurred_at')
+        .eq('depot_id', depotId)
+        .gte('occurred_at', since)
+        .limit(2000);
+      const buckets = new Array<number>(24).fill(0);
+      for (const r of data ?? []) {
+        const dt = new Date(String(r.occurred_at));
+        if (Number.isNaN(dt.getTime())) continue;
+        const istHour = Math.floor((dt.getTime() + 5.5 * 3600_000) / 3600_000) % 24;
+        buckets[istHour] = (buckets[istHour] ?? 0) + 1;
+      }
+      let bestHour = 2;
+      let minCount = Number.MAX_SAFE_INTEGER;
+      for (let h = 0; h < 24; h += 1) {
+        const c = buckets[h] ?? 0;
+        if (c < minCount) {
+          minCount = c;
+          bestHour = h;
+        }
+      }
+      const nextHour = (bestHour + 1) % 24;
+      return {
+        hourIst: bestHour,
+        count: minCount === Number.MAX_SAFE_INTEGER ? 0 : minCount,
+        label: `${String(bestHour).padStart(2, '0')}:00–${String(nextHour).padStart(2, '0')}:00 IST`,
+      };
     },
   });
 }

@@ -290,7 +290,7 @@ export async function loadGateDocPdfData(
     return Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null });
   })();
 
-  const [damagesRes, photosRes] = await Promise.all([
+  const [damagesRes, photosRes, provenanceRes] = await Promise.all([
     surveyId
       ? supabase
           .from('survey_damages')
@@ -299,7 +299,26 @@ export async function loadGateDocPdfData(
           .order('created_at')
       : Promise.resolve({ data: [] as Array<Record<string, unknown>>, error: null }),
     photosPromise,
+    visitId
+      ? supabase
+          .from('gate_transactions')
+          .select('source, backup_ref')
+          .eq('visit_id', visitId)
+          .eq('direction', (row.direction as string) === 'out' ? 'out' : 'in')
+          .order('occurred_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
   ]);
+
+  const gtSource =
+    !provenanceRes.error && provenanceRes.data
+      ? ((provenanceRes.data as { source?: string | null }).source ?? null)
+      : null;
+  const gtBackupRef =
+    !provenanceRes.error && provenanceRes.data
+      ? ((provenanceRes.data as { backup_ref?: string | null }).backup_ref ?? null)
+      : null;
 
   const photosWithUrls = await Promise.all(
     (photosRes.data ?? []).map(async (p) => {
@@ -364,6 +383,8 @@ export async function loadGateDocPdfData(
     liftGstPct: row.lift_gst_pct !== null && row.lift_gst_pct !== undefined ? Number(row.lift_gst_pct) : null,
     liftBillTo: (row.lift_bill_to as string | null) ?? null,
     reprint,
+    source: gtSource,
+    backupRef: gtBackupRef,
     damages: (damagesRes.data ?? []).map((d) => ({
       face: String(d.face ?? 'LEFT'),
       x: d.x !== null && d.x !== undefined ? Number(d.x) : null,

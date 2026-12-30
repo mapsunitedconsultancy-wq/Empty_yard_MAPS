@@ -298,6 +298,11 @@ export default function ContainerDetailPage({
                       {String(sv.kind)} · {String(sv.mode).toUpperCase()} {sv.number ? `· ${String(sv.number)}` : ''}
                     </div>
                     <div className="text-slate-500">{String(sv.remarks || 'No remarks')}</div>
+                    {String((sv as Record<string, unknown>).backup_ref ?? '') ? (
+                      <div className="mt-1 inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                        {String((sv as Record<string, unknown>).backup_ref)}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-2">
                     <GradeChip grade={sv.grade as string} />
@@ -415,6 +420,11 @@ export default function ContainerDetailPage({
                       {tx.gate_pass_no ? ` · GP: ${String(tx.gate_pass_no)}` : ''}
                       {tx.eir_no ? ` · EIR: ${String(tx.eir_no)}` : ''}
                     </div>
+                    {String((tx as Record<string, unknown>).backup_ref ?? '') ? (
+                      <div className="mt-1 inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                        {String((tx as Record<string, unknown>).backup_ref)}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {tx.gate_pass_no ? (

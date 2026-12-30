@@ -165,6 +165,18 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['invoices-data', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['visit-charges'] });
       break;
+    case 'pack.made':
+      void queryClient.invalidateQueries({ queryKey: ['continuity-packs', depotId] });
+      break;
+    case 'maintenance.changed':
+      void queryClient.invalidateQueries({ queryKey: ['maintenance-windows', depotId] });
+      break;
+    case 'import.changed':
+      void queryClient.invalidateQueries({ queryKey: ['import-batches', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['import-batch-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
+      break;
     default:
       break;
   }

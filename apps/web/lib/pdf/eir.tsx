@@ -384,6 +384,11 @@ export function EirDocument({ data }: { data: GateDocPdfData }) {
             >
               <Text style={{ fontSize: 6.2, fontWeight: 700, color: COLORS.slateMid }}>REMARKS</Text>
               <Text style={{ fontSize: 7, color: COLORS.navy }}>{safeText(data.remarks)}</Text>
+              {data.source === 'excel_backup' && (
+                <Text style={{ fontSize: 6.2, fontWeight: 700, color: '#B45309', marginTop: mm(0.5) }}>
+                  Entered from backup sheet · paper no. {eirNo}
+                </Text>
+              )}
             </View>
           </View>
 
