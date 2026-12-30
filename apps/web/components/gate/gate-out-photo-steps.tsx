@@ -7,10 +7,17 @@ import {
   CloudUpload,
   Columns2,
   Loader2,
+  Plus,
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
-import { FIXED_PHOTO_ANGLES, normalizePhotoAngle } from '@/lib/domain/photo-angles';
+import {
+  FIXED_PHOTO_ANGLES,
+  getNextExtraPhotoSlot,
+  isExtraPhotoSlot,
+  MAX_EXTRA_PHOTOS,
+  normalizePhotoAngle,
+} from '@/lib/domain/photo-angles';
 
 export interface RemoteVisitPhoto {
   id?: string;
@@ -98,9 +105,40 @@ export function GateOutPhotoCaptureGrid({
   onSyncNow,
 }: GateOutPhotoCaptureGridProps) {
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const extraFileRef = useRef<HTMLInputElement | null>(null);
   const pairs = pickGateInAndOutPhotos(remotePhotos, localOutPhotos);
   const capturedCount = pairs.filter((p) => Boolean(p.outUrl)).length;
   const syncedCount = pairs.filter((p) => p.outRemoteSynced).length;
+
+  // Collect Gate-Out extra photos (extra_1..extra_10 / legacy damage_extra_*) from remote + local
+  const extraMap = new Map<
+    string,
+    { code: string; label: string; url: string; synced: boolean }
+  >();
+  for (const rp of remotePhotos) {
+    if (!isGateOutPhotoStage(rp.stage) || !isExtraPhotoSlot(rp.slot_code)) continue;
+    const key = rp.slot_code.trim().toLowerCase();
+    const numMatch = key.match(/(\d+)$/);
+    extraMap.set(key, {
+      code: key,
+      label: numMatch ? `Extra Photo #${numMatch[1]}` : rp.slot_code,
+      url: rp.signed_url ?? '',
+      synced: Boolean(rp.signed_url),
+    });
+  }
+  for (const lp of Object.values(localOutPhotos)) {
+    if (!isExtraPhotoSlot(lp.slotCode)) continue;
+    const key = lp.slotCode.trim().toLowerCase();
+    const prev = extraMap.get(key);
+    extraMap.set(key, {
+      code: key,
+      label: lp.slotLabel || prev?.label || lp.slotCode,
+      url: lp.url,
+      synced: prev?.synced ?? false,
+    });
+  }
+  const extraPhotos = Array.from(extraMap.values()).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
+  const extraFull = extraPhotos.length >= MAX_EXTRA_PHOTOS;
 
   return (
     <div className="space-y-3">
@@ -242,6 +280,111 @@ export function GateOutPhotoCaptureGrid({
           proceed to Release &amp; Invoice and add missing angles anytime.
         </div>
       )}
+
+      {/* Extra Gate-Out Photos (up to 10 max) */}
+      <div className="space-y-2.5 rounded-xl border border-[#E2DBD0] bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold text-[#0A1628] dark:text-white">
+              Extra Gate-Out Photos ({extraPhotos.length} / {MAX_EXTRA_PHOTOS} max)
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Optional close-ups (seals, damages, floor, doors) — synced live to Desk
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={extraFull}
+              onClick={() => extraFileRef.current?.click()}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold hover:border-[#E88B2A] disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-600 dark:bg-slate-800"
+            >
+              <Upload className="h-3.5 w-3.5" /> Upload Extra
+            </button>
+            <button
+              type="button"
+              disabled={extraFull}
+              onClick={() => {
+                const next = getNextExtraPhotoSlot(extraPhotos.map((p) => p.code));
+                if (next) onOpenCamera({ code: next.code, label: next.label });
+              }}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#E88B2A] px-2.5 text-[11px] font-semibold text-[#0A1628] hover:bg-[#d97d1e] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" /> Capture Extra
+            </button>
+            <input
+              ref={extraFileRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? []);
+                if (files.length > 0) {
+                  const used = extraPhotos.map((p) => p.code);
+                  const remaining = Math.max(0, MAX_EXTRA_PHOTOS - used.length);
+                  files.slice(0, remaining).forEach((f) => {
+                    const next = getNextExtraPhotoSlot(used);
+                    if (!next) return;
+                    used.push(next.code);
+                    onPickFile({ code: next.code, label: next.label }, f);
+                  });
+                }
+                e.target.value = '';
+              }}
+            />
+          </div>
+        </div>
+
+        {extraFull && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            Maximum {MAX_EXTRA_PHOTOS} extra Gate-Out photos reached.
+          </div>
+        )}
+
+        {extraPhotos.length > 0 && (
+          <div className={`grid grid-cols-2 gap-2 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-5'}`}>
+            {extraPhotos.map((ph) => (
+              <div
+                key={ph.code}
+                className={`overflow-hidden rounded-lg border bg-white dark:bg-slate-900 ${
+                  ph.synced ? 'border-emerald-300 dark:border-emerald-800' : 'border-[#E88B2A]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenCamera({ code: ph.code, label: ph.label })}
+                  className="relative flex h-20 w-full items-center justify-center overflow-hidden bg-slate-100 dark:bg-slate-800"
+                >
+                  {ph.url ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img src={ph.url} alt={ph.label} className="h-full w-full object-cover" />
+                  ) : (
+                    <Camera className="h-4 w-4 text-slate-400" />
+                  )}
+                  <span
+                    className={`absolute top-1 right-1 rounded px-1 py-0.5 text-[8px] font-bold text-white ${
+                      ph.synced ? 'bg-emerald-600/95' : 'bg-amber-600/95'
+                    }`}
+                  >
+                    {ph.synced ? 'On Desk' : 'Syncing'}
+                  </span>
+                </button>
+                <div className="flex items-center justify-between gap-1 px-2 py-1 text-[10px]">
+                  <span className="truncate font-semibold">{ph.label}</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCamera({ code: ph.code, label: ph.label })}
+                    className="shrink-0 font-semibold text-[#E88B2A]"
+                  >
+                    Retake
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

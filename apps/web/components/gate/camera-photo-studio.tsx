@@ -17,6 +17,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { formatIstDateTime } from '@/lib/domain/dates';
+import { getNextExtraPhotoSlot, isExtraPhotoSlot, MAX_EXTRA_PHOTOS } from '@/lib/domain/photo-angles';
 
 export interface GatePhotoSlotSpec {
   code: string;
@@ -590,8 +591,8 @@ export const CameraPhotoStudio: React.FC<CameraPhotoStudioProps> = ({
   const [extraNote, setExtraNote] = useState('');
   const extraFileRef = useRef<HTMLInputElement>(null);
 
-  const standardPhotos = photos.filter((p) => !p.isExtraDamage);
-  const extraPhotos = photos.filter((p) => p.isExtraDamage);
+  const standardPhotos = photos.filter((p) => !p.isExtraDamage && !isExtraPhotoSlot(p.slotCode));
+  const extraPhotos = photos.filter((p) => Boolean(p.isExtraDamage) || isExtraPhotoSlot(p.slotCode));
   const totalSlots = photoSlots.length;
 
   const findPhotoForSlot = (spec: GatePhotoSlotSpec) =>
@@ -930,36 +931,51 @@ export const CameraPhotoStudio: React.FC<CameraPhotoStudioProps> = ({
         </select>
       </div>
 
-      {/* Additional Damage Photos */}
+      {/* Extra Photos (up to 10 max per Gate-In) */}
       <div className="space-y-3 rounded-xl border border-[#E3E5E9] p-4 dark:border-slate-700">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-semibold">Additional Damage Photos ({extraPhotos.length})</div>
+          <div>
+            <div className="font-semibold">
+              Extra Photos ({extraPhotos.length} / {MAX_EXTRA_PHOTOS} max)
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Add up to {MAX_EXTRA_PHOTOS} additional photos (damage close-ups, seals, interior details, etc.)
+            </div>
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={extraPhotos.length >= MAX_EXTRA_PHOTOS}
               onClick={() => setExtraMode('upload')}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#E3E5E9] bg-white px-2.5 py-1.5 font-semibold hover:border-[#E88B2A] dark:border-slate-700 dark:bg-slate-900"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E3E5E9] bg-white px-2.5 py-1.5 font-semibold hover:border-[#E88B2A] disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900"
             >
               <Upload className="h-3.5 w-3.5" /> Upload Extra
             </button>
             <button
               type="button"
+              disabled={extraPhotos.length >= MAX_EXTRA_PHOTOS}
               onClick={() => setExtraMode('capture')}
-              className="inline-flex items-center gap-1 rounded-lg bg-[#E88B2A] px-2.5 py-1.5 font-semibold text-[#0A1628]"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#E88B2A] px-2.5 py-1.5 font-semibold text-[#0A1628] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" /> Capture Extra
             </button>
           </div>
         </div>
 
+        {extraPhotos.length >= MAX_EXTRA_PHOTOS && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+            Maximum {MAX_EXTRA_PHOTOS} extra photos reached. Delete one to add another.
+          </div>
+        )}
+
         {extraMode !== 'none' && (
           <div className="grid grid-cols-1 items-end gap-2 rounded-lg border border-[#E3E5E9] bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800/70 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-[11px] text-slate-500">Damage Point</label>
+              <label className="mb-1 block text-[11px] text-slate-500">Label / Damage Point</label>
               <input
                 value={extraPoint}
                 onChange={(e) => setExtraPoint(e.target.value)}
-                placeholder="e.g. #1 Left Side Dent"
+                placeholder="e.g. Left Side Dent / Seal"
                 className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 dark:border-slate-600 dark:bg-slate-900"
               />
             </div>
@@ -979,11 +995,16 @@ export const CameraPhotoStudio: React.FC<CameraPhotoStudioProps> = ({
                   if (extraMode === 'upload') {
                     extraFileRef.current?.click();
                   } else {
+                    const nextSlot = getNextExtraPhotoSlot(extraPhotos.map((p) => p.slotCode));
+                    if (!nextSlot) {
+                      setExtraMode('none');
+                      return;
+                    }
                     setGuidedQueue([]);
                     setGuidedTotal(0);
                     setActiveTarget({
-                      slotCode: `damage_extra_${Date.now().toString(36)}`,
-                      slotLabel: `Damage: ${extraPoint.trim() || 'Extra'}`,
+                      slotCode: nextSlot.code,
+                      slotLabel: extraPoint.trim() ? `${nextSlot.label}: ${extraPoint.trim()}` : nextSlot.label,
                       isExtraDamage: true,
                       note: extraNote.trim() || undefined,
                     });
@@ -991,7 +1012,7 @@ export const CameraPhotoStudio: React.FC<CameraPhotoStudioProps> = ({
                 }}
                 className="flex-1 rounded bg-[#E88B2A] px-3 py-1.5 font-semibold text-[#0A1628]"
               >
-                {extraMode === 'upload' ? 'Choose Image' : 'Open Camera'}
+                {extraMode === 'upload' ? 'Choose Image(s)' : 'Open Camera'}
               </button>
               <button
                 type="button"
@@ -1004,17 +1025,27 @@ export const CameraPhotoStudio: React.FC<CameraPhotoStudioProps> = ({
                 ref={extraFileRef}
                 type="file"
                 accept="image/*"
+                multiple
                 className="hidden"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) {
-                    void onCapturePhoto({
-                      blob: f,
-                      slotCode: `damage_extra_${Date.now().toString(36)}`,
-                      slotLabel: `Damage: ${extraPoint.trim() || 'Extra'}`,
-                      source: 'file',
-                      isExtraDamage: true,
-                      note: extraNote.trim() || undefined,
+                  const files = Array.from(e.target.files ?? []);
+                  if (files.length > 0) {
+                    const used = extraPhotos.map((p) => p.slotCode);
+                    const remaining = Math.max(0, MAX_EXTRA_PHOTOS - used.length);
+                    files.slice(0, remaining).forEach((f) => {
+                      const nextSlot = getNextExtraPhotoSlot(used);
+                      if (!nextSlot) return;
+                      used.push(nextSlot.code);
+                      void onCapturePhoto({
+                        blob: f,
+                        slotCode: nextSlot.code,
+                        slotLabel: extraPoint.trim()
+                          ? `${nextSlot.label}: ${extraPoint.trim()}`
+                          : nextSlot.label,
+                        source: 'file',
+                        isExtraDamage: true,
+                        note: extraNote.trim() || undefined,
+                      });
                     });
                     setExtraMode('none');
                     setExtraNote('');

@@ -40,6 +40,35 @@ const PHOTO_SLOT_ALIASES: Record<string, string> = {
   UNDERSIDE: 'FLOOR',
 };
 
+export const MAX_EXTRA_PHOTOS = 10;
+
+export function isExtraPhotoSlot(slotCode: string): boolean {
+  const norm = slotCode.trim().toLowerCase();
+  return norm.startsWith('extra_') || norm.startsWith('damage_extra');
+}
+
+export function getNextExtraPhotoSlot(
+  existingSlots: Iterable<string>
+): { code: string; label: string; index: number } | null {
+  const used = new Set<string>();
+  let extraCount = 0;
+  for (const raw of existingSlots) {
+    const clean = raw.trim().toLowerCase();
+    if (isExtraPhotoSlot(clean)) {
+      used.add(clean);
+      extraCount += 1;
+    }
+  }
+  if (extraCount >= MAX_EXTRA_PHOTOS) return null;
+  for (let i = 1; i <= MAX_EXTRA_PHOTOS; i += 1) {
+    const code = `extra_${i}`;
+    if (!used.has(code)) {
+      return { code, label: `Extra Photo #${i}`, index: i };
+    }
+  }
+  return null;
+}
+
 export function normalizePhotoAngle(slotCode: string): string {
   const key = slotCode.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
   return PHOTO_SLOT_ALIASES[key] ?? key;

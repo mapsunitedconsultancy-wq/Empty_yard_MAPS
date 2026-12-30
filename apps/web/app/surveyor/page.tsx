@@ -57,6 +57,7 @@ import {
   useYardMapData,
 } from '@/lib/data';
 import { formatIstDateTime, istDateKey } from '@/lib/domain/dates';
+import { getNextExtraPhotoSlot, isExtraPhotoSlot, MAX_EXTRA_PHOTOS } from '@/lib/domain/photo-angles';
 import { formatContainerNo, normalizeTruckNo, validateIsoContainer } from '@/lib/domain/iso6346';
 import { suggestBestSlots } from '@/lib/domain/yard';
 import { isSurveyorOnlyRole } from '@/lib/domain/roles';
@@ -1749,6 +1750,117 @@ export default function SurveyorPwaPage() {
                     ))}
                   </select>
                 )}
+
+                {/* Extra Gate-In Photos (up to 10 max) */}
+                {(() => {
+                  const extraEntries = Object.values(capturedPhotos)
+                    .filter((p) => isExtraPhotoSlot(p.slotCode))
+                    .sort((a, b) => a.slotCode.localeCompare(b.slotCode, undefined, { numeric: true }));
+                  const extraFull = extraEntries.length >= MAX_EXTRA_PHOTOS;
+                  return (
+                    <div className="space-y-2 rounded-xl border border-[#E2DBD0] bg-[#F9F7F3] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-[#0A1628]">
+                            Extra Photos ({extraEntries.length} / {MAX_EXTRA_PHOTOS} max)
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            Optional close-ups (damages, seals, floor, interior)
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <label
+                            className={`inline-flex h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold ${
+                              extraFull ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                            }`}
+                          >
+                            <Upload className="h-3.5 w-3.5" /> File
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              disabled={extraFull}
+                              className="hidden"
+                              onChange={(e) => {
+                                const files = Array.from(e.target.files ?? []);
+                                if (files.length > 0) {
+                                  const used = extraEntries.map((p) => p.slotCode);
+                                  const remaining = Math.max(0, MAX_EXTRA_PHOTOS - used.length);
+                                  files.slice(0, remaining).forEach((f) => {
+                                    const next = getNextExtraPhotoSlot(used);
+                                    if (!next) return;
+                                    used.push(next.code);
+                                    void handleStoreCapturedPhoto({
+                                      blob: f,
+                                      slotCode: next.code,
+                                      slotLabel: next.label,
+                                      stage: 'GATE_IN',
+                                      source: 'file',
+                                    });
+                                  });
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={extraFull}
+                            onClick={() => {
+                              const next = getNextExtraPhotoSlot(extraEntries.map((p) => p.slotCode));
+                              if (!next) return;
+                              setGuidedQueue([]);
+                              setGuidedTotal(0);
+                              setCameraTarget({
+                                slotCode: next.code,
+                                slotLabel: next.label,
+                                stage: 'GATE_IN',
+                              });
+                            }}
+                            className="inline-flex h-9 items-center gap-1 rounded-lg bg-[#E88B2A] px-2.5 text-[11px] font-bold text-[#0A1628] disabled:opacity-50"
+                          >
+                            <Camera className="h-3.5 w-3.5" /> + Extra
+                          </button>
+                        </div>
+                      </div>
+                      {extraFull && (
+                        <div className="text-[10px] font-medium text-amber-800">
+                          Maximum {MAX_EXTRA_PHOTOS} extra photos reached.
+                        </div>
+                      )}
+                      {extraEntries.length > 0 && (
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {extraEntries.map((ph) => (
+                            <div
+                              key={ph.slotCode}
+                              className="overflow-hidden rounded-lg border border-emerald-300 bg-white"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setGuidedQueue([]);
+                                  setGuidedTotal(0);
+                                  setCameraTarget({
+                                    slotCode: ph.slotCode,
+                                    slotLabel: ph.slotLabel,
+                                    stage: 'GATE_IN',
+                                  });
+                                }}
+                                className="block h-16 w-full overflow-hidden"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={ph.url} alt={ph.slotLabel} className="h-full w-full object-cover" />
+                              </button>
+                              <div className="truncate px-1 py-0.5 text-center text-[9px] font-semibold text-slate-700">
+                                {ph.slotLabel}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="flex gap-2">
                   <button
