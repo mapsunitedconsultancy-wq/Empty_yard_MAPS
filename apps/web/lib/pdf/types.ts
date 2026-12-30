@@ -74,6 +74,8 @@ export interface GateDocPdfData {
   receiptNo?: string | null;
   receiptMode?: string | null;
   reprint?: boolean;
+  source?: string | null;
+  backupRef?: string | null;
   qrShortCode?: string | null;
   damages: GateDocDamagePoint[];
   photos: GateDocPhotoItem[];

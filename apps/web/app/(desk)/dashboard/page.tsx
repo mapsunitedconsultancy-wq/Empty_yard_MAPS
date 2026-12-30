@@ -15,7 +15,7 @@ import {
 import { useDepotSession } from '@/components/providers';
 import { EmptyTableState, ErrorBanner, PageSkeleton } from '@/components/ui/enterprise-states';
 import { StatusChip } from '@/components/ui/status-chip';
-import { useDashboardData, useYardMapData } from '@/lib/data';
+import { useContinuityPacks, useDashboardData, useYardMapData } from '@/lib/data';
 import { computeAttentionItems, formatEventSentence } from '@/lib/domain/attention';
 import { formatIstTime } from '@/lib/domain/dates';
 import { formatLineDisplayName } from '@/lib/domain/lines';
@@ -46,8 +46,17 @@ const MINI_MAP_LAYERS = {
 
 export default function DashboardPage() {
   const { activeDepotId, activeMembership } = useDepotSession();
+  const canSeeBackup = ['depot_manager', 'gate_supervisor', 'company_admin', 'super_admin'].includes(
+    activeMembership?.role ?? ''
+  );
   const dashQuery = useDashboardData(activeDepotId);
+  const packsQuery = useContinuityPacks(canSeeBackup ? activeDepotId : null);
   const mapQuery = useYardMapData(dashQuery.data ? activeDepotId : null);
+  const latestPack = packsQuery.data?.[0] ?? null;
+  const latestPackDownload =
+    latestPack && Array.isArray(latestPack.downloads) && latestPack.downloads.length > 0
+      ? latestPack.downloads[latestPack.downloads.length - 1]
+      : null;
 
   const metrics = useMemo(() => {
     const stock = dashQuery.data?.stock ?? [];
@@ -221,6 +230,52 @@ export default function DashboardPage() {
           <div className="mt-1 text-xs text-slate-500">Final tax invoices (net)</div>
         </div>
       </div>
+
+      {/* Backup pack reminder tile (Depot Manager / Gate Supervisor / Admins) */}
+      {canSeeBackup && (
+        <div
+          className={
+            latestPack?.last_downloaded_at
+              ? 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 dark:border-emerald-800 dark:bg-emerald-950/30'
+              : 'flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-800 dark:bg-amber-950/30'
+          }
+        >
+          <div>
+            <div
+              className={
+                latestPack?.last_downloaded_at
+                  ? 'text-xs font-semibold text-emerald-900 dark:text-emerald-200'
+                  : 'text-xs font-semibold text-amber-900 dark:text-amber-200'
+              }
+            >
+              {latestPack
+                ? latestPack.last_downloaded_at
+                  ? `Backup pack ready · downloaded${latestPackDownload?.name ? ` by ${latestPackDownload.name}` : ''} at ${formatIstTime(latestPack.last_downloaded_at)} IST`
+                  : "Today's backup pack not downloaded yet"
+                : 'No backup pack created yet'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+              Keep the latest Excel workbook &amp; paper forms ZIP on the gate PC for outages or maintenance.
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {latestPack && (
+              <a
+                href={`/api/continuity/download/${latestPack.id}`}
+                className="rounded-lg bg-[#E88B2A] px-2.5 py-1 text-xs font-semibold text-[#0A1628]"
+              >
+                Download backup pack
+              </a>
+            )}
+            <Link
+              href="/backup"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-[#0A1628] dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            >
+              Backup &amp; Import
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Pending Quick Survey Photos strip */}
       {metrics.pendingPhotoCount > 0 && (

@@ -50,6 +50,7 @@ import { useDepotSession } from '@/components/providers';
 import { LiveSyncStatusPill } from '@/components/sync-status-pill';
 import { AlertsApprovalsBell } from '@/components/layout/alerts-approvals-bell';
 import { LivePcClock } from '@/components/layout/live-clock';
+import { MaintenanceBanner } from '@/components/layout/maintenance-banner';
 import { isPathAllowedForRole, isSurveyorOnlyRole } from '@/lib/domain/roles';
 import { cn } from '@/lib/utils';
 
@@ -131,6 +132,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: 'Parties & Codes', href: '/parties', icon: Building2, live: true },
       { label: 'Masters', href: '/masters', icon: Database, live: true },
       { label: 'Communications', href: '/communications', icon: BellRing, live: true },
+      { label: 'Backup & Import', href: '/backup', icon: FileSpreadsheet, live: true },
       { label: 'Users & Roles', href: '/settings?tab=roles', icon: ShieldCheck, live: true },
       { label: 'Settings', href: '/settings', icon: Settings, live: true },
     ],
@@ -168,6 +170,7 @@ const ROUTE_TITLES: Record<string, { group: string; label: string }> = {
   '/parties': { group: 'Admin', label: 'Parties & Owner Codes' },
   '/masters': { group: 'Admin', label: 'Masters' },
   '/communications': { group: 'Admin', label: 'Communications & Alerts' },
+  '/backup': { group: 'Admin', label: 'Backup & Import' },
   '/settings': { group: 'Admin', label: 'Settings' },
 };
 
@@ -327,9 +330,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Link>
         )}
         {NAV_GROUPS.map((grp) => {
-          const visibleItems = grp.items.filter((it) =>
-            isPathAllowedForRole(activeMembership?.role, it.href)
-          );
+          const visibleItems = grp.items.filter((it) => {
+            if (it.href === '/backup') {
+              return ['depot_manager', 'gate_supervisor', 'company_admin', 'super_admin'].includes(
+                activeMembership?.role ?? ''
+              );
+            }
+            return isPathAllowedForRole(activeMembership?.role, it.href);
+          });
           if (visibleItems.length === 0) return null;
           const isCollapsed = Boolean(collapsed[grp.title]);
           return (
@@ -570,6 +578,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           </div>
         </header>
+
+        <MaintenanceBanner />
 
         <main
           className={cn(
