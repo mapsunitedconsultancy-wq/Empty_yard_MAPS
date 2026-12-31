@@ -57,6 +57,7 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] });
       break;
     case 'container.gated_out':
       void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
@@ -67,6 +68,7 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['empty-in-candidates', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['photo-archive', depotId] });
       break;
     case 'letter.changed':
@@ -100,6 +102,7 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['photo-archive', depotId] });
       if (event.visit_id) {
         void queryClient.invalidateQueries({ queryKey: ['visit-photos', event.visit_id] });
@@ -111,6 +114,7 @@ export function patchQueryCacheFromEvent(
     case 'survey.received':
     case 'survey.cancelled':
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] });
@@ -120,6 +124,7 @@ export function patchQueryCacheFromEvent(
       break;
     case 'gate.cancelled':
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });

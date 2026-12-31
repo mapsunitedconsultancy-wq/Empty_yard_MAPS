@@ -53,9 +53,9 @@ import {
   useDailyStock,
   useGateMasters,
   useGateQueue,
+  useMySurveyorHistory,
   usePendingPhotos,
   usePreAdvices,
-  useSurveysList,
   useYardMapData,
 } from '@/lib/data';
 import { formatIstDateTime, istDateKey } from '@/lib/domain/dates';
@@ -140,7 +140,7 @@ interface SubmittedSummary {
 export default function SurveyorPwaPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { activeDepotId, activeMembership, userEmail, signOut } = useDepotSession();
+  const { activeDepotId, activeMembership, userId, userEmail, signOut } = useDepotSession();
   const surveyorOnly = isSurveyorOnlyRole(activeMembership?.role);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isDesktopFrame, setIsDesktopFrame] = useState(false);
@@ -170,7 +170,7 @@ export default function SurveyorPwaPage() {
   const queueQuery = useGateQueue(activeDepotId);
   const paQuery = usePreAdvices(activeDepotId);
   const pendingQuery = usePendingPhotos(activeDepotId);
-  const surveysQuery = useSurveysList(activeDepotId);
+  const myHistoryQuery = useMySurveyorHistory(activeDepotId, userId);
   const mapQuery = useYardMapData(activeDepotId);
   const stockQuery = useDailyStock(activeDepotId);
 
@@ -273,7 +273,23 @@ export default function SurveyorPwaPage() {
     [paQuery.data]
   );
   const pendingPhotos = useMemo(() => pendingQuery.data ?? [], [pendingQuery.data]);
-  const surveys = useMemo(() => surveysQuery.data ?? [], [surveysQuery.data]);
+  const myHistory = useMemo(() => myHistoryQuery.data ?? [], [myHistoryQuery.data]);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'in' | 'out'>('all');
+  const filteredHistory = useMemo(
+    () =>
+      historyFilter === 'all'
+        ? myHistory
+        : myHistory.filter((h) => h.direction === historyFilter),
+    [myHistory, historyFilter]
+  );
+  const myInCount = useMemo(
+    () => myHistory.filter((h) => h.direction === 'in').length,
+    [myHistory]
+  );
+  const myOutCount = useMemo(
+    () => myHistory.filter((h) => h.direction === 'out').length,
+    [myHistory]
+  );
   const blocks = useMemo(() => mapQuery.data?.blocks ?? [], [mapQuery.data?.blocks]);
   const slots = useMemo(() => mapQuery.data?.slots ?? [], [mapQuery.data?.slots]);
   const stockRows = useMemo(() => stockQuery.data ?? [], [stockQuery.data]);
@@ -285,8 +301,8 @@ export default function SurveyorPwaPage() {
 
   const todayKey = istDateKey(new Date());
   const doneTodayCount = useMemo(
-    () => surveys.filter((s) => istDateKey(s.occurred_at) === todayKey).length,
-    [surveys, todayKey]
+    () => myHistory.filter((s) => istDateKey(s.occurred_at) === todayKey).length,
+    [myHistory, todayKey]
   );
 
   // Full Gate-In wizard state (5 steps)
@@ -853,6 +869,7 @@ export default function SurveyorPwaPage() {
         queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['pending-photos', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
@@ -1339,7 +1356,7 @@ export default function SurveyorPwaPage() {
                 onClick={() => setScreen('my-surveys')}
                 className="rounded-xl border border-[#E2DBD0] bg-white px-2 py-2.5 text-[11px] font-semibold"
               >
-                {t.surveys} ({surveys.length})
+                {t.surveys} ({myHistory.length})
               </button>
             </div>
 
@@ -2525,94 +2542,176 @@ export default function SurveyorPwaPage() {
           </div>
         )}
 
-        {/* MY SURVEYS */}
+        {/* MY SURVEYS & GATE-IN / GATE-OUT HISTORY (strictly database-filtered to auth.uid()) */}
         {screen === 'my-surveys' && (
-          <div className="space-y-2 text-xs">
-            <div className="text-sm font-bold">My Surveys ({surveys.length})</div>
-            {surveys.length === 0 ? (
+          <div className="space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-bold">My History ({myHistory.length})</div>
+              <button
+                type="button"
+                onClick={() => void myHistoryQuery.refetch()}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-semibold"
+              >
+                Refresh
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900">
+              <div className="font-semibold">Verified personal history</div>
+              <div className="truncate text-[10px] text-emerald-800">
+                Only Gate-In &amp; Gate-Out records done by <strong>{displayName}</strong>
+                {userEmail ? ` (${userEmail})` : ''}
+              </div>
+            </div>
+
+            <div className="flex gap-1.5">
+              {(
+                [
+                  { key: 'all', label: `All (${myHistory.length})` },
+                  { key: 'in', label: `Gate-In (${myInCount})` },
+                  { key: 'out', label: `Gate-Out (${myOutCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setHistoryFilter(tab.key)}
+                  className={`flex-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                    historyFilter === tab.key
+                      ? 'bg-[#0A1628] text-white'
+                      : 'border border-[#E2DBD0] bg-white text-slate-600'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {myHistoryQuery.isLoading ? (
               <div className="rounded-xl border border-[#E2DBD0] bg-white p-6 text-center text-slate-400">
-                No surveys recorded yet.
+                Loading your Gate-In &amp; Gate-Out history…
+              </div>
+            ) : filteredHistory.length === 0 ? (
+              <div className="rounded-xl border border-[#E2DBD0] bg-white p-6 text-center text-slate-400">
+                No {historyFilter === 'in' ? 'Gate-In' : historyFilter === 'out' ? 'Gate-Out' : ''} records submitted by your account yet.
               </div>
             ) : (
-              surveys.slice(0, 20).map((s) => (
+              filteredHistory.slice(0, 50).map((s) => (
                 <div
-                  key={s.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-[#E2DBD0] bg-white p-3"
+                  key={s.row_id}
+                  className="space-y-2 rounded-xl border border-[#E2DBD0] bg-white p-3"
                 >
-                  <div className="min-w-0">
-                    <div className="font-mono-code font-bold">
-                      {s.visit?.container?.number ?? s.pending_container_no ?? '—'}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono-code text-xs font-bold text-[#0A1628]">
+                          {s.container_no ? formatContainerNo(s.container_no) : '—'}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                            s.direction === 'out'
+                              ? 'bg-sky-100 text-sky-900'
+                              : 'bg-emerald-100 text-emerald-900'
+                          }`}
+                        >
+                          {s.direction === 'out' ? 'Gate-Out' : 'Gate-In'}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-semibold ${
+                            s.gate_completed
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {s.gate_completed ? 'Completed' : 'At Desk'}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate text-[11px] text-slate-500">
+                        {s.survey_number ?? s.eir_no ?? '—'} · Grade {s.grade}
+                        {s.photo_count > 0 ? ` · ${s.photo_count} photo${s.photo_count === 1 ? '' : 's'}` : ''}
+                      </div>
+                      <div className="truncate text-[10px] text-slate-400">
+                        {formatIstDateTime(s.completed_at ?? s.occurred_at)}
+                        {s.truck_no ? ` · ${s.truck_no}` : ''}
+                        {s.slot_code ? ` · ${s.slot_code}` : ''}
+                      </div>
+                      {(s.gate_pass_no || s.eir_no) && (
+                        <div className="font-mono-code mt-0.5 text-[10px] text-slate-600">
+                          {s.gate_pass_no ? `GP: ${s.gate_pass_no}` : ''}
+                          {s.gate_pass_no && s.eir_no ? ' · ' : ''}
+                          {s.eir_no ? `EIR: ${s.eir_no}` : ''}
+                        </div>
+                      )}
                     </div>
-                    <div className="truncate text-[11px] text-slate-500">
-                      {s.number ?? s.id.slice(0, 8)} · Grade {s.grade} ·{' '}
-                      {formatIstDateTime(s.occurred_at)}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {s.survey_id && (
+                        <a
+                          href={`/api/docs/survey/${encodeURIComponent(s.survey_id)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-semibold"
+                        >
+                          <FileText className="h-3 w-3" /> PDF
+                        </a>
+                      )}
+                      {s.survey_id && !s.gate_completed && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!activeDepotId || !s.survey_id) return;
+                            const cNo = s.container_no || 'survey';
+                            const ok = window.confirm(
+                              `Delete ${s.direction === 'out' ? 'Gate-Out' : 'Gate-In'} survey ${s.survey_number ?? ''} for ${cNo}? This cancels your uncompleted submission.`
+                            );
+                            if (!ok) return;
+                            const cmdId = await syncSend(
+                              'survey.cancel',
+                              { survey_id: s.survey_id, reason: 'Deleted by surveyor' },
+                              { depotId: activeDepotId }
+                            );
+                            void drain();
+                            const deadline = Date.now() + 10_000;
+                            let row = await getSyncDb().outbox.get(cmdId);
+                            while (
+                              row &&
+                              row.state !== 'applied' &&
+                              row.state !== 'rejected' &&
+                              row.state !== 'needs_attention' &&
+                              Date.now() < deadline
+                            ) {
+                              await new Promise((r) => setTimeout(r, 150));
+                              row = await getSyncDb().outbox.get(cmdId);
+                            }
+                            if (row?.state === 'rejected' || row?.state === 'needs_attention') {
+                              showToast('err', row.last_error ?? 'Could not delete survey.');
+                              return;
+                            }
+                            void logActivity(activeDepotId, {
+                              surface: 'surveyor',
+                              action: 'survey.deleted',
+                              severity: 'deleted',
+                              containerNo: cNo,
+                              visitId: s.visit_id ?? null,
+                              surveyId: s.survey_id,
+                              photoCount: s.photo_count ?? 0,
+                              summary: `Surveyor deleted ${s.direction === 'out' ? 'Gate-Out' : 'Gate-In'} survey ${s.survey_number ?? ''} for ${cNo} (${s.photo_count ?? 0} photos)`,
+                              detail: { reason: 'Deleted from My History' },
+                            });
+                            await Promise.all([
+                              queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', activeDepotId] }),
+                              queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+                              queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
+                              queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
+                            ]);
+                            showToast('ok', `Deleted survey for ${cNo}.`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700"
+                          title="Delete / Cancel survey"
+                        >
+                          <Trash2 className="h-3 w-3" /> Delete
+                        </button>
+                      )}
                     </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <a
-                      href={`/api/docs/survey/${encodeURIComponent(s.id)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-semibold"
-                    >
-                      <FileText className="h-3 w-3" /> PDF
-                    </a>
-                    {s.survey_id && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!activeDepotId) return;
-                          const cNo = s.visit?.container?.number ?? s.pending_container_no ?? 'survey';
-                          const ok = window.confirm(
-                            `Delete survey ${s.number ?? ''} for ${cNo}? This cancels the survey (and uncompleted Gate-In entry if no Gate Pass was issued).`
-                          );
-                          if (!ok) return;
-                          const cmdId = await syncSend(
-                            'survey.cancel',
-                            { survey_id: s.survey_id, reason: 'Deleted by surveyor' },
-                            { depotId: activeDepotId }
-                          );
-                          void drain();
-                          const deadline = Date.now() + 10_000;
-                          let row = await getSyncDb().outbox.get(cmdId);
-                          while (
-                            row &&
-                            row.state !== 'applied' &&
-                            row.state !== 'rejected' &&
-                            row.state !== 'needs_attention' &&
-                            Date.now() < deadline
-                          ) {
-                            await new Promise((r) => setTimeout(r, 150));
-                            row = await getSyncDb().outbox.get(cmdId);
-                          }
-                          if (row?.state === 'rejected' || row?.state === 'needs_attention') {
-                            showToast('err', row.last_error ?? 'Could not delete survey.');
-                            return;
-                          }
-                          void logActivity(activeDepotId, {
-                            surface: 'surveyor',
-                            action: 'survey.deleted',
-                            severity: 'deleted',
-                            containerNo: cNo,
-                            visitId: s.visit_id ?? null,
-                            surveyId: s.survey_id,
-                            photoCount: s.photo_count ?? 0,
-                            summary: `Surveyor deleted ${s.kind === 'gate_out' ? 'Gate-Out' : 'Gate-In'} survey ${s.number ?? ''} for ${cNo} (${s.photo_count ?? 0} photos)`,
-                            detail: { reason: 'Deleted from My Surveys' },
-                          });
-                          await Promise.all([
-                            queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
-                            queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
-                            queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
-                          ]);
-                          showToast('ok', `Deleted survey for ${cNo}.`);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700"
-                        title="Delete / Cancel survey"
-                      >
-                        <Trash2 className="h-3 w-3" /> Delete
-                      </button>
-                    )}
                   </div>
                 </div>
               ))
@@ -2748,6 +2847,7 @@ export default function SurveyorPwaPage() {
                 });
                 await Promise.all([
                   queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+                  queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', activeDepotId] }),
                   queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
                 ]);
                 showToast('ok', `Deleted survey for ${doneSummary.containerNo}.`);
@@ -2949,7 +3049,7 @@ export default function SurveyorPwaPage() {
                   }}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
                 >
-                  <FileText className="h-4 w-4" /> My Surveys ({surveys.length})
+                  <FileText className="h-4 w-4" /> My History ({myHistory.length})
                 </button>
               </div>
 

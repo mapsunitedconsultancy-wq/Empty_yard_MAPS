@@ -62,6 +62,7 @@ function sameSyncSnapshot(a: SyncStatusSnapshot, b: SyncStatusSnapshot): boolean
 interface DepotSessionContextValue {
   configured: boolean;
   loading: boolean;
+  userId: string | null;
   userEmail: string | null;
   memberships: MembershipRow[];
   activeMembership: MembershipRow | null;
@@ -339,6 +340,7 @@ function SessionSyncInner({
     () => ({
       configured,
       loading: sessionQuery.isLoading || (sessionQuery.isFetching && !sessionQuery.data?.user),
+      userId: sessionQuery.data?.user?.id ?? null,
       userEmail: sessionQuery.data?.user?.email ?? null,
       memberships,
       activeMembership,

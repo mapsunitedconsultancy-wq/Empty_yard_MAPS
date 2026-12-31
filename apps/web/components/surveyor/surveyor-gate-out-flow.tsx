@@ -560,6 +560,7 @@ export function SurveyorGateOutFlow({
         queryClient.invalidateQueries({ queryKey: ['gate-out-photo-counts', depotId] }),
         queryClient.invalidateQueries({ queryKey: ['container-detail', depotId] }),
         queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] }),
+        queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] }),
       ]);
 
       const remoteSyncedCount = pairsBefore.filter((p) => p.outRemoteSynced).length;
@@ -711,6 +712,7 @@ export function SurveyorGateOutFlow({
               await Promise.all([
                 queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] }),
                 queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] }),
+                queryClient.invalidateQueries({ queryKey: ['my-surveyor-history', depotId] }),
               ]);
               onToast('ok', 'Submitted Gate-Out survey deleted.');
               resetAll();
