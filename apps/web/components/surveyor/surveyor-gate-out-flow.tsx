@@ -10,6 +10,7 @@ import {
   Loader2,
   Search,
   Send,
+  Trash2,
 } from 'lucide-react';
 import { waitForOutboxResult } from '@/components/billing/outbox-wait';
 import { LiveCameraModal } from '@/components/gate/camera-photo-studio';
@@ -116,6 +117,7 @@ export function SurveyorGateOutFlow({
   const [submitting, setSubmitting] = useState(false);
   const [submitNote, setSubmitNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [done, setDone] = useState<DoneState | null>(null);
 
   const createdUrlsRef = useRef<string[]>([]);
@@ -656,19 +658,59 @@ export function SurveyorGateOutFlow({
         <div className="grid grid-cols-2 gap-2 pt-1">
           <button
             type="button"
+            disabled={cancelling}
             onClick={resetAll}
-            className="h-11 rounded-xl border border-slate-300 font-semibold"
+            className="h-11 rounded-xl border border-slate-300 font-semibold disabled:opacity-50"
           >
             New Gate-Out
           </button>
           <button
             type="button"
+            disabled={cancelling}
             onClick={onDoneHome}
-            className="h-11 rounded-xl bg-[#E88B2A] font-bold text-[#0A1628]"
+            className="h-11 rounded-xl bg-[#E88B2A] font-bold text-[#0A1628] disabled:opacity-50"
           >
             Back Home
           </button>
         </div>
+
+        <button
+          type="button"
+          disabled={cancelling}
+          onClick={async () => {
+            if (!depotId || !done.surveyId) return;
+            const ok = window.confirm(
+              `Delete this submitted Gate-Out survey for ${formatContainerNo(done.containerNo)}? It will be removed from the Desk queue.`
+            );
+            if (!ok) return;
+            setCancelling(true);
+            try {
+              const cmdId = await syncSend(
+                'survey.cancel',
+                { survey_id: done.surveyId, reason: 'Deleted by surveyor after submit' },
+                { depotId }
+              );
+              void drain();
+              const res = await waitForOutboxResult(cmdId, 12_000);
+              if (res?.state === 'rejected' || res?.state === 'needs_attention') {
+                onToast('err', res.last_error ?? 'Could not delete survey.');
+                return;
+              }
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] }),
+                queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] }),
+              ]);
+              onToast('ok', 'Submitted Gate-Out survey deleted.');
+              resetAll();
+            } finally {
+              setCancelling(false);
+            }
+          }}
+          className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-red-300 bg-red-50 text-xs font-semibold text-red-700 disabled:opacity-50"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          {cancelling ? 'Deleting…' : 'Delete / Undo This Survey'}
+        </button>
       </div>
     );
   }

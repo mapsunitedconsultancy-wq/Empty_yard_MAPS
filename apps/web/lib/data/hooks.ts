@@ -1529,23 +1529,54 @@ export function useSurveysList(depotId: string | null) {
     queryFn: async () => {
       const supabase = getSupabaseBrowserClient();
       const [svRes, gtOutRes, profRes] = await Promise.all([
-        supabase
-          .from('surveys')
-          .select(
-            'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, surveyor_id, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
-          )
-          .eq('depot_id', depotId!)
-          .order('occurred_at', { ascending: false })
-          .limit(150),
-        supabase
-          .from('gate_transactions')
-          .select(
-            'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
-          )
-          .eq('depot_id', depotId!)
-          .eq('direction', 'out')
-          .order('occurred_at', { ascending: false })
-          .limit(150),
+        (async () => {
+          const withCancel = await supabase
+            .from('surveys')
+            .select(
+              'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, surveyor_id, occurred_at, is_late_flagged, cancelled_at, superseded_by, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+            )
+            .eq('depot_id', depotId!)
+            .is('cancelled_at', null)
+            .is('superseded_by', null)
+            .order('occurred_at', { ascending: false })
+            .limit(150);
+          if (withCancel.error?.message?.includes('cancelled_at')) {
+            return supabase
+              .from('surveys')
+              .select(
+                'id, visit_id, pending_container_no, kind, mode, grade, condition, cleanliness, remarks, send_to, number, surveyor_id, occurred_at, is_late_flagged, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+              )
+              .eq('depot_id', depotId!)
+              .is('superseded_by', null)
+              .order('occurred_at', { ascending: false })
+              .limit(150);
+          }
+          return withCancel;
+        })(),
+        (async () => {
+          const withCancel = await supabase
+            .from('gate_transactions')
+            .select(
+              'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, cancelled_at, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+            )
+            .eq('depot_id', depotId!)
+            .eq('direction', 'out')
+            .is('cancelled_at', null)
+            .order('occurred_at', { ascending: false })
+            .limit(150);
+          if (withCancel.error?.message?.includes('cancelled_at')) {
+            return supabase
+              .from('gate_transactions')
+              .select(
+                'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+              )
+              .eq('depot_id', depotId!)
+              .eq('direction', 'out')
+              .order('occurred_at', { ascending: false })
+              .limit(150);
+          }
+          return withCancel;
+        })(),
         supabase.from('profiles').select('user_id, full_name').eq('active', true),
       ]);
       if (svRes.error) throw svRes.error;
