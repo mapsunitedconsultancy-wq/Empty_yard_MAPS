@@ -17,6 +17,7 @@ import {
   Printer,
   QrCode,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { LiveCameraModal } from '@/components/gate/camera-photo-studio';
 import {
@@ -43,7 +44,7 @@ import {
   type PendingSurveyorGateOutRow,
 } from '@/lib/data';
 import { APPOINTMENT_SLOTS } from '@/lib/domain/appointments';
-import { formatIstDateTime, isEndingSoon, istDateKey } from '@/lib/domain/dates';
+import { formatIstDateTime, isEndingSoon, istDateKey, istDateTimeLocalToIso } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo } from '@/lib/domain/iso6346';
 import { formatLineDisplayName, formatRoSizeTypeLabel, matchesRoLineType } from '@/lib/domain/lines';
 import { formatIstDdMmYyyy } from '@/lib/domain/release-letter';
@@ -165,6 +166,8 @@ function GateOutContent() {
   const [chargesExpanded, setChargesExpanded] = useState(true);
   const [paymentMode, setPaymentMode] = useState<'line' | 'upi' | 'cash' | 'card'>('line');
   const [paymentRef, setPaymentRef] = useState('');
+  const [customGateOutAt, setCustomGateOutAt] = useState('');
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   // C1 Other Charge form
   const [otherCode, setOtherCode] = useState('WASHING');
@@ -728,6 +731,7 @@ function GateOutContent() {
       if (activeOutSurveyId) {
         await waitForSurveyPhotosSynced(activeOutSurveyId, { timeoutMs: 20_000 });
       }
+      const customOccurredAtIso = istDateTimeLocalToIso(customGateOutAt);
       const outCmdId = await syncSend(
         'gate.out_complete',
         {
@@ -741,6 +745,7 @@ function GateOutContent() {
           transporter_id: transporterId || null,
           gate: 'Gate 2 (Out)',
           lane: appointmentSlot,
+          ...(customOccurredAtIso ? { custom_occurred_at: customOccurredAtIso } : {}),
         },
         { depotId: activeDepotId }
       );
@@ -809,6 +814,76 @@ function GateOutContent() {
       ]);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleDeletePendingGateOut(sv: { survey_id: string; container_no: string }) {
+    if (!activeDepotId || cancellingId) return;
+    const ok = window.confirm(
+      `Delete pending Gate-Out survey for ${formatContainerNo(sv.container_no)}? It will be removed from the Desk & Surveyor queues.`
+    );
+    if (!ok) return;
+    setCancellingId(sv.survey_id);
+    setErrorMsg(null);
+    try {
+      const cmdId = await syncSend(
+        'survey.cancel',
+        { survey_id: sv.survey_id, reason: 'Deleted from Gate-Out Desk' },
+        { depotId: activeDepotId }
+      );
+      void drain();
+      const row = await waitForOutboxResult(cmdId, 12_000);
+      if (row?.state === 'rejected' || row?.state === 'needs_attention') {
+        setErrorMsg(row.last_error ?? 'Could not delete Gate-Out survey.');
+        return;
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+      ]);
+      if (activeOutSurveyId === sv.survey_id) {
+        setVisitId('');
+        setStep(1);
+      }
+      setNoteMsg(`Deleted pending Gate-Out survey for ${formatContainerNo(sv.container_no)}.`);
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
+  async function handleUndoCompletedGateOut(targetVisitId: string, containerNo: string) {
+    if (!activeDepotId || cancellingId) return;
+    const ok = window.confirm(
+      `Cancel / Undo Gate-Out for ${formatContainerNo(containerNo)}? This re-opens the container visit in the yard and voids GP-OUT / EIR-OUT (check RO line balance if applicable).`
+    );
+    if (!ok) return;
+    setCancellingId(targetVisitId);
+    setErrorMsg(null);
+    try {
+      const cmdId = await syncSend(
+        'gate.out_cancel',
+        { visit_id: targetVisitId, reason: 'Reversed from Gate-Out Desk' },
+        { depotId: activeDepotId }
+      );
+      void drain();
+      const row = await waitForOutboxResult(cmdId, 12_000);
+      if (row?.state === 'rejected' || row?.state === 'needs_attention') {
+        setErrorMsg(row.last_error ?? 'Could not reverse Gate-Out.');
+        return;
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
+      ]);
+      setReleased(null);
+      setCustomGateOutAt('');
+      setStep(1);
+      setNoteMsg(`Cancelled Gate-Out for ${formatContainerNo(containerNo)} — container is back in yard.`);
+    } finally {
+      setCancellingId(null);
     }
   }
 
@@ -972,13 +1047,24 @@ function GateOutContent() {
                     </div>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleLoadSurveyorGateOut(sv)}
-                  className="shrink-0 rounded-md bg-[#E88B2A] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] hover:opacity-95"
-                >
-                  Verify &amp; Release
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleLoadSurveyorGateOut(sv)}
+                    className="shrink-0 rounded-md bg-[#E88B2A] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] hover:opacity-95"
+                  >
+                    Verify &amp; Release
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cancellingId === sv.survey_id}
+                    onClick={() => void handleDeletePendingGateOut(sv)}
+                    title="Delete pending Gate-Out survey"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1212,6 +1298,21 @@ function GateOutContent() {
                       <span className="font-mono-code tabular-nums">{formatInrFromPaise(totals.grand)}</span>
                     </div>
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-700 dark:bg-slate-900">
+                  <span className="text-slate-500">
+                    Made a mistake on this Gate-Out? Reverse it to bring the container back into the yard.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cancellingId === released.visitId}
+                    onClick={() => void handleUndoCompletedGateOut(released.visitId, released.containerNo)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {cancellingId === released.visitId ? 'Cancelling…' : 'Cancel / Undo Gate-Out'}
+                  </button>
                 </div>
               </>
             )}
@@ -1955,6 +2056,41 @@ function GateOutContent() {
                     )}
                   </div>
 
+                  {/* Optional Custom Gate-Out Date & Time (IST) */}
+                  <div className="rounded-xl border border-[#E2DBD0] bg-slate-50/80 p-3 dark:border-slate-700 dark:bg-slate-800/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-[#E88B2A]" />
+                        <span className="font-semibold text-[#0A1628] dark:text-slate-100">
+                          Gate-Out Date &amp; Time (IST) — Optional
+                        </span>
+                      </div>
+                      {customGateOutAt && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomGateOutAt('')}
+                          className="text-[11px] font-semibold text-[#E88B2A] hover:underline"
+                        >
+                          Reset to current time
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        type="datetime-local"
+                        value={customGateOutAt}
+                        onChange={(e) => setCustomGateOutAt(e.target.value)}
+                        aria-label="Custom Gate-Out Date and Time (IST)"
+                        className="font-mono-code h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <span className="text-[11px] text-slate-500">
+                        {customGateOutAt
+                          ? 'Selected IST time will be recorded as the Gate-Out timestamp (and storage cutoff).'
+                          : 'Leave empty to use the current server time automatically.'}
+                      </span>
+                    </div>
+                  </div>
+
                   {isRoExpired && (
                     <div className="rounded-lg border border-red-300 bg-red-50 p-3 font-semibold text-red-800">
                       Cannot release: Release Order has expired.
@@ -1962,13 +2098,35 @@ function GateOutContent() {
                   )}
 
                   <div className="flex flex-wrap justify-between gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setStep(4)}
-                      className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
-                    >
-                      ← Back to Photos
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setStep(4)}
+                        className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
+                      >
+                        ← Back to Photos
+                      </button>
+                      <button
+                        type="button"
+                        disabled={submitting || Boolean(cancellingId)}
+                        onClick={() => {
+                          if (activeOutSurveyId && selectedBox) {
+                            void handleDeletePendingGateOut({
+                              survey_id: activeOutSurveyId,
+                              container_no: selectedBox.container_no,
+                            });
+                          } else {
+                            setVisitId('');
+                            setCustomGateOutAt('');
+                            setStep(1);
+                            setNoteMsg('Draft Gate-Out cleared.');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete / Cancel
+                      </button>
+                    </div>
                     <button
                       type="button"
                       disabled={

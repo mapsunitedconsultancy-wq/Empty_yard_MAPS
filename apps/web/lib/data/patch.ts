@@ -109,6 +109,7 @@ export function patchQueryCacheFromEvent(
       }
       break;
     case 'survey.received':
+    case 'survey.cancelled':
       void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
@@ -116,6 +117,15 @@ export function patchQueryCacheFromEvent(
       if (event.visit_id) {
         void queryClient.invalidateQueries({ queryKey: ['visit-gatein-prefill', event.visit_id] });
       }
+      break;
+    case 'gate.cancelled':
+      void queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['gate-queue', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
+      void queryClient.invalidateQueries({ queryKey: ['slot-stack', depotId] });
       break;
     case 'preadvice.changed':
       void queryClient.invalidateQueries({ queryKey: ['pre-advices', depotId] });

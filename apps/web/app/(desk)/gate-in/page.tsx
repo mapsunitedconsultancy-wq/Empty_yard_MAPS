@@ -42,7 +42,7 @@ import {
   useVisitGateInPrefill,
   useYardMapData,
 } from '@/lib/data';
-import { formatIstDateTime } from '@/lib/domain/dates';
+import { formatIstDateTime, istDateTimeLocalToIso } from '@/lib/domain/dates';
 import { formatContainerNo, normalizeTruckNo, validateIsoContainer } from '@/lib/domain/iso6346';
 import { computeLineGstPaise, formatInrFromPaise } from '@/lib/domain/money';
 import { normalizePhotoAngle } from '@/lib/domain/photo-angles';
@@ -187,6 +187,8 @@ function GateInContent() {
   const [lightboxUrl, setLightboxUrl] = useState<{ url: string; label: string } | null>(null);
   const [paymentMode, setPaymentMode] = useState<'line' | 'cash' | 'upi' | 'card'>('line');
   const [paymentRef, setPaymentRef] = useState('');
+  const [customGateInAt, setCustomGateInAt] = useState('');
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   // Saving & Completion state
   const [saving, setSaving] = useState(false);
@@ -728,6 +730,8 @@ function GateInContent() {
       let arrivalCmdId: string | undefined;
 
       // 1) Truck arrival command
+      const customOccurredAtIso = istDateTimeLocalToIso(customGateInAt);
+
       if (!activeVisitId) {
         arrivalCmdId = await syncSend(
           'gate.truck_arrived',
@@ -745,6 +749,7 @@ function GateInContent() {
             gate,
             lane,
             pre_advice_id: selectedPreAdviceId,
+            ...(customOccurredAtIso ? { custom_occurred_at: customOccurredAtIso } : {}),
           },
           { depotId: activeDepotId }
         );
@@ -859,6 +864,7 @@ function GateInContent() {
         slot_id: selectedSlotObj.slot_id,
         tier: selectedSlot.tier,
         party_id: fromPartyId || null,
+        ...(customOccurredAtIso ? { custom_occurred_at: customOccurredAtIso } : {}),
       };
       if (paymentMode !== 'line') {
         completePayload.payment_mode = paymentMode;
@@ -956,8 +962,65 @@ function GateInContent() {
     setSelectedSlot(null);
     setPaymentMode('line');
     setPaymentRef('');
+    setCustomGateInAt('');
     setErrorMsg(null);
     setInfoMsg(null);
+  }
+
+  async function handleDeleteGateInEntry(target: {
+    visitId?: string | null;
+    surveyId?: string | null;
+    containerNo?: string | null;
+  }) {
+    if (!activeDepotId || cancellingId) return;
+    const label = target.containerNo ? formatContainerNo(target.containerNo) : 'this Gate-In entry';
+    const ok = window.confirm(
+      `Delete / Cancel ${label}? This cancels the entry and removes it from active queues (audit trail is kept).`
+    );
+    if (!ok) return;
+    const key = target.visitId ?? target.surveyId ?? 'current';
+    setCancellingId(key);
+    setErrorMsg(null);
+    try {
+      if (target.visitId) {
+        const cmdId = await syncSend(
+          'gate.cancel',
+          { visit_id: target.visitId, reason: 'Deleted from Gate-In Desk' },
+          { depotId: activeDepotId }
+        );
+        void drain();
+        const row = await waitForOutboxResult(cmdId, 12_000);
+        if (row?.state === 'rejected' || row?.state === 'needs_attention') {
+          setErrorMsg(row.last_error ?? 'Could not cancel Gate-In entry.');
+          return;
+        }
+      } else if (target.surveyId) {
+        const cmdId = await syncSend(
+          'survey.cancel',
+          { survey_id: target.surveyId, reason: 'Deleted from Gate-In Desk' },
+          { depotId: activeDepotId }
+        );
+        void drain();
+        const row = await waitForOutboxResult(cmdId, 12_000);
+        if (row?.state === 'rejected' || row?.state === 'needs_attention') {
+          setErrorMsg(row.last_error ?? 'Could not delete survey.');
+          return;
+        }
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['gate-queue', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] }),
+        queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', activeDepotId] }),
+      ]);
+      if (target.visitId === visitId || !target.visitId) {
+        handleNextTruck();
+      }
+      setInfoMsg(`Deleted / Cancelled ${label}.`);
+    } finally {
+      setCancellingId(null);
+    }
   }
 
   if (mastersQuery.isLoading) return <PageSkeleton title="Gate In" />;
@@ -1048,16 +1111,32 @@ function GateInContent() {
                     {sv.survey_number ? ` · ${sv.survey_number}` : ''}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    lastAppliedPrefillRef.current = null;
-                    setPrefillVisitId(sv.visit_id);
-                  }}
-                  className="shrink-0 rounded-md bg-[#E88B2A] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] hover:opacity-95"
-                >
-                  Verify &amp; Issue GP
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      lastAppliedPrefillRef.current = null;
+                      setPrefillVisitId(sv.visit_id);
+                    }}
+                    className="shrink-0 rounded-md bg-[#E88B2A] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] hover:opacity-95"
+                  >
+                    Verify &amp; Issue GP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cancellingId === sv.visit_id}
+                    onClick={() =>
+                      void handleDeleteGateInEntry({
+                        visitId: sv.visit_id,
+                        containerNo: sv.container_no,
+                      })
+                    }
+                    title="Delete / Cancel this pending Gate-In entry"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1858,6 +1937,41 @@ function GateInContent() {
                     </div>
                   </div>
 
+                  {/* Optional Custom Gate-In Date & Time (IST) */}
+                  <div className="rounded-xl border border-[#E2DBD0] bg-slate-50/80 p-3 dark:border-slate-700 dark:bg-slate-800/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-[#E88B2A]" />
+                        <span className="font-semibold text-[#0A1628] dark:text-slate-100">
+                          Gate-In Date &amp; Time (IST) — Optional
+                        </span>
+                      </div>
+                      {customGateInAt && (
+                        <button
+                          type="button"
+                          onClick={() => setCustomGateInAt('')}
+                          className="text-[11px] font-semibold text-[#E88B2A] hover:underline"
+                        >
+                          Reset to current time
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        type="datetime-local"
+                        value={customGateInAt}
+                        onChange={(e) => setCustomGateInAt(e.target.value)}
+                        aria-label="Custom Gate-In Date and Time (IST)"
+                        className="font-mono-code h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      />
+                      <span className="text-[11px] text-slate-500">
+                        {customGateInAt
+                          ? 'Selected IST time will be recorded as the Gate-In timestamp.'
+                          : 'Leave empty to use the current server time automatically.'}
+                      </span>
+                    </div>
+                  </div>
+
                   {!canSaveGateIn && (
                     <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
                       {!iso.valid ? iso.message : ''}
@@ -1875,13 +1989,34 @@ function GateInContent() {
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setStep(surveyMode === 'quick' ? 2 : 3)}
-                      className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
-                    >
-                      ← Back
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setStep(surveyMode === 'quick' ? 2 : 3)}
+                        className="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-700"
+                      >
+                        ← Back
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving || Boolean(cancellingId)}
+                        onClick={() => {
+                          if (visitId || loadedSurveyId) {
+                            void handleDeleteGateInEntry({
+                              visitId: visitId || null,
+                              surveyId: loadedSurveyId || null,
+                              containerNo: iso.normalized || containerNo || null,
+                            });
+                          } else {
+                            handleNextTruck();
+                            setInfoMsg('Draft Gate-In cleared.');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete Entry
+                      </button>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"

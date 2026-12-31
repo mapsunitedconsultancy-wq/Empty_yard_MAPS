@@ -26,6 +26,7 @@ import {
   RotateCw,
   Search,
   ThermometerSnowflake,
+  Trash2,
   Upload,
   UploadCloud,
   Wrench,
@@ -2524,14 +2525,61 @@ export default function SurveyorPwaPage() {
                       {formatIstDateTime(s.occurred_at)}
                     </div>
                   </div>
-                  <a
-                    href={`/api/docs/survey/${encodeURIComponent(s.id)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-semibold"
-                  >
-                    <FileText className="h-3 w-3" /> PDF
-                  </a>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <a
+                      href={`/api/docs/survey/${encodeURIComponent(s.id)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[10px] font-semibold"
+                    >
+                      <FileText className="h-3 w-3" /> PDF
+                    </a>
+                    {s.survey_id && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!activeDepotId) return;
+                          const cNo = s.visit?.container?.number ?? s.pending_container_no ?? 'survey';
+                          const ok = window.confirm(
+                            `Delete survey ${s.number ?? ''} for ${cNo}? This cancels the survey (and uncompleted Gate-In entry if no Gate Pass was issued).`
+                          );
+                          if (!ok) return;
+                          const cmdId = await syncSend(
+                            'survey.cancel',
+                            { survey_id: s.survey_id, reason: 'Deleted by surveyor' },
+                            { depotId: activeDepotId }
+                          );
+                          void drain();
+                          const deadline = Date.now() + 10_000;
+                          let row = await getSyncDb().outbox.get(cmdId);
+                          while (
+                            row &&
+                            row.state !== 'applied' &&
+                            row.state !== 'rejected' &&
+                            row.state !== 'needs_attention' &&
+                            Date.now() < deadline
+                          ) {
+                            await new Promise((r) => setTimeout(r, 150));
+                            row = await getSyncDb().outbox.get(cmdId);
+                          }
+                          if (row?.state === 'rejected' || row?.state === 'needs_attention') {
+                            showToast('err', row.last_error ?? 'Could not delete survey.');
+                            return;
+                          }
+                          await Promise.all([
+                            queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+                            queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
+                            queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
+                          ]);
+                          showToast('ok', `Deleted survey for ${cNo}.`);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[10px] font-semibold text-red-700"
+                        title="Delete / Cancel survey"
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))
             )}
@@ -2635,6 +2683,36 @@ export default function SurveyorPwaPage() {
                 Add photos now
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={async () => {
+                if (!activeDepotId) return;
+                const ok = window.confirm(
+                  `Delete this submitted survey for ${doneSummary.containerNo}?`
+                );
+                if (!ok) return;
+                await syncSend(
+                  'survey.cancel',
+                  {
+                    survey_id: doneSummary.surveyId,
+                    reason: 'Deleted by surveyor right after submit',
+                  },
+                  { depotId: activeDepotId }
+                );
+                void drain();
+                await Promise.all([
+                  queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
+                  queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
+                ]);
+                showToast('ok', `Deleted survey for ${doneSummary.containerNo}.`);
+                setDoneSummary(null);
+                setScreen('home');
+              }}
+              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-white/50 bg-red-600/90 text-xs font-bold text-white"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete / Undo This Survey
+            </button>
             <a
               href={`/api/docs/survey/${encodeURIComponent(doneSummary.surveyId)}`}
               target="_blank"

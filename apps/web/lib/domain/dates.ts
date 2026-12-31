@@ -106,3 +106,28 @@ export function isEndingSoon(
   const diff = daysUntilIst(targetDate, todayKey);
   return diff !== null && diff >= 0 && diff <= withinDays;
 }
+
+/** Formats a UTC ISO timestamp or Date as YYYY-MM-DDTHH:mm in Asia/Kolkata for datetime-local inputs. */
+export function isoToIstDateTimeLocal(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const ist = toIstDate(value);
+  if (!ist) return '';
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(ist.getUTCDate()).padStart(2, '0');
+  const hh = String(ist.getUTCHours()).padStart(2, '0');
+  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
+  return `${y}-${m}-${d}T${hh}:${mm}`;
+}
+
+/** Interprets a datetime-local string (YYYY-MM-DDTHH:mm) as Asia/Kolkata (+05:30) and returns UTC ISO. */
+export function istDateTimeLocalToIso(raw: string | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m) return null;
+  const sec = m[6] ?? '00';
+  const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${sec}+05:30`);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString();
+}
