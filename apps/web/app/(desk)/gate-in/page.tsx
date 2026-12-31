@@ -53,6 +53,7 @@ import {
   drain,
   drainPhotoUploads,
   getSyncDb,
+  logActivity,
   releaseSurveyPhotos,
   syncSend,
   type OutboxRow,
@@ -706,6 +707,17 @@ function GateInContent() {
     }
     photoUrlsRef.current = photoUrlsRef.current.filter((u) => u !== photo.url);
     setCapturedPhotos((prev) => prev.filter((p) => p.photoId !== photo.photoId));
+    void logActivity(activeDepotId, {
+      surface: 'desk',
+      action: 'photo.deleted',
+      severity: 'deleted',
+      containerNo: iso.normalized || containerNo || null,
+      visitId: visitId || null,
+      surveyId: loadedSurveyId || surveyId || null,
+      photoCount: 1,
+      summary: `Removed ${photo.slotLabel || photo.slotCode} photo from Gate-In draft${containerNo ? ` (${formatContainerNo(containerNo)})` : ''}`,
+      detail: { slot_code: photo.slotCode, stage: 'GATE_IN' },
+    });
   }
 
   async function handleCompleteGateIn(sendToDeskOnly = false) {
@@ -1007,6 +1019,17 @@ function GateInContent() {
           return;
         }
       }
+      void logActivity(activeDepotId, {
+        surface: 'desk',
+        action: target.visitId ? 'gate_in.deleted' : 'gate_in.draft_deleted',
+        severity: 'deleted',
+        containerNo: target.containerNo ?? null,
+        visitId: target.visitId ?? null,
+        surveyId: target.surveyId ?? null,
+        photoCount: capturedPhotos.length || remotePhotoCount,
+        summary: `Deleted Gate-In entry for ${label}${capturedPhotos.length || remotePhotoCount ? ` (${capturedPhotos.length || remotePhotoCount} photos)` : ''}`,
+        detail: { reason: 'Deleted from Gate-In Desk' },
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
@@ -2008,6 +2031,17 @@ function GateInContent() {
                               containerNo: iso.normalized || containerNo || null,
                             });
                           } else {
+                            if (containerNo.trim() || capturedPhotos.length > 0) {
+                              void logActivity(activeDepotId, {
+                                surface: 'desk',
+                                action: 'gate_in.draft_deleted',
+                                severity: 'deleted',
+                                containerNo: iso.normalized || containerNo || null,
+                                photoCount: capturedPhotos.length,
+                                summary: `Discarded unsynced Gate-In draft${containerNo ? ` for ${formatContainerNo(containerNo)}` : ''} (${capturedPhotos.length} photo${capturedPhotos.length === 1 ? '' : 's'})`,
+                                detail: { stage: 'GATE_IN', truck_no: truckNo || null },
+                              });
+                            }
                             handleNextTruck();
                             setInfoMsg('Draft Gate-In cleared.');
                           }

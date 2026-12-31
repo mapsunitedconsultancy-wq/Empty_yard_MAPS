@@ -6,6 +6,11 @@
 import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '../supabase/client';
+import {
+  deriveActivityCategory,
+  formatEventSentence,
+  type ActivityLogCategory,
+} from '../domain/attention';
 import { istDateKey } from '../domain/dates';
 import {
   parseGateOutSurveyDetails,
@@ -1554,17 +1559,28 @@ export function useSurveysList(depotId: string | null) {
           return withCancel;
         })(),
         (async () => {
-          const withCancel = await supabase
+          const withStrictCols = await supabase
             .from('gate_transactions')
             .select(
-              'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, cancelled_at, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+              'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, surveyor_id, cancelled_at, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
             )
             .eq('depot_id', depotId!)
             .eq('direction', 'out')
             .is('cancelled_at', null)
             .order('occurred_at', { ascending: false })
             .limit(150);
-          if (withCancel.error?.message?.includes('cancelled_at')) {
+          if (withStrictCols.error?.message?.includes('surveyor_id')) {
+            const withCancel = await supabase
+              .from('gate_transactions')
+              .select(
+                'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, cancelled_at, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+              )
+              .eq('depot_id', depotId!)
+              .eq('direction', 'out')
+              .is('cancelled_at', null)
+              .order('occurred_at', { ascending: false })
+              .limit(150);
+            if (!withCancel.error?.message?.includes('cancelled_at')) return withCancel;
             return supabase
               .from('gate_transactions')
               .select(
@@ -1575,7 +1591,18 @@ export function useSurveysList(depotId: string | null) {
               .order('occurred_at', { ascending: false })
               .limit(150);
           }
-          return withCancel;
+          if (withStrictCols.error?.message?.includes('cancelled_at')) {
+            return supabase
+              .from('gate_transactions')
+              .select(
+                'id, visit_id, direction, gate_pass_no, eir_no, occurred_at, completed_at, clerk_id, visit:container_visits(id, photo_status, photos_due_at, status, out_at, grade, container:containers(number, iso_code, owner:parties!containers_owner_party_id_fkey(name, short_name)), placements(removed_at, slot:slots(code)), gate_transactions(direction, gate_pass_no, eir_no))'
+              )
+              .eq('depot_id', depotId!)
+              .eq('direction', 'out')
+              .order('occurred_at', { ascending: false })
+              .limit(150);
+          }
+          return withStrictCols;
         })(),
         supabase.from('profiles').select('user_id, full_name').eq('active', true),
       ]);
@@ -1734,6 +1761,7 @@ export function useSurveysList(depotId: string | null) {
           number: (r.number as string | null) ?? null,
           occurred_at: String(r.occurred_at),
           is_late_flagged: Boolean(r.is_late_flagged),
+          surveyor_id: r.surveyor_id ? String(r.surveyor_id) : null,
           surveyor_name: r.surveyor_id ? (profMap.get(String(r.surveyor_id)) ?? 'Surveyor') : 'Surveyor',
           line_name: oObj?.short_name ?? oObj?.name ?? null,
           slot_code: slotObj?.code ?? null,
@@ -1774,6 +1802,7 @@ export function useSurveysList(depotId: string | null) {
           const outPhotos = visitOutPhotoSets.get(vId)?.size ?? 0;
           const allPhotos = visitAllPhotoSets.get(vId)?.size ?? 0;
 
+          const gtSurveyorId = (gt as { surveyor_id?: string | null }).surveyor_id ?? null;
           return {
             id: `gt-out-${String(gt.id)}`,
             survey_id: gateInSurveyIdByVisit.get(vId) ?? null,
@@ -1789,7 +1818,12 @@ export function useSurveysList(depotId: string | null) {
             number: null as string | null,
             occurred_at: String(gt.completed_at ?? gt.occurred_at),
             is_late_flagged: false,
-            surveyor_name: gt.clerk_id ? (profMap.get(String(gt.clerk_id)) ?? 'Gate Desk') : 'Gate Desk',
+            surveyor_id: gtSurveyorId ? String(gtSurveyorId) : null,
+            surveyor_name: gtSurveyorId
+              ? (profMap.get(String(gtSurveyorId)) ?? 'Surveyor')
+              : gt.clerk_id
+                ? (profMap.get(String(gt.clerk_id)) ?? 'Gate Desk')
+                : 'Gate Desk',
             line_name: oObj?.short_name ?? oObj?.name ?? null,
             slot_code: slotObj?.code ?? null,
             gate_pass_no: (gt.gate_pass_no as string | null) ?? null,
@@ -1811,6 +1845,143 @@ export function useSurveysList(depotId: string | null) {
       return [...surveyRows, ...syntheticGateOutRows]
         .filter((r) => !(r.kind !== 'gate_out' && r.slot_code === null && r.visit?.status === 'Closed'))
         .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime());
+    },
+  });
+}
+
+export interface MySurveyorHistoryRow {
+  row_id: string;
+  survey_id: string | null;
+  gate_transaction_id: string | null;
+  visit_id: string | null;
+  direction: 'in' | 'out';
+  kind: 'gate_in' | 'gate_out';
+  mode: string;
+  container_no: string;
+  iso_code: string | null;
+  grade: string;
+  condition: string;
+  survey_number: string | null;
+  truck_no: string;
+  slot_code: string | null;
+  gate_pass_no: string | null;
+  eir_no: string | null;
+  gate_completed: boolean;
+  photo_count: number;
+  status: string;
+  occurred_at: string;
+  completed_at: string | null;
+  surveyor_id: string;
+  surveyor_name: string;
+  surveyor_email: string | null;
+}
+
+/**
+ * Strictly database-backed history for the CURRENT signed-in surveyor ONLY.
+ * Calls public.get_my_surveyor_history (enforces auth.uid() inside Postgres),
+ * with a strict surveyor_id = userId fallback if the migration has not been run yet.
+ * Never returns another surveyor's records.
+ */
+export function useMySurveyorHistory(depotId: string | null, userId: string | null) {
+  return useQuery({
+    queryKey: ['my-surveyor-history', depotId, userId],
+    enabled: Boolean(depotId) && Boolean(userId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async (): Promise<MySurveyorHistoryRow[]> => {
+      if (!depotId || !userId) return [];
+      const supabase = getSupabaseBrowserClient();
+
+      const rpcRes = await supabase.rpc('get_my_surveyor_history', {
+        p_depot_id: depotId,
+        p_direction: null,
+        p_limit: 150,
+      });
+
+      if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+        return (rpcRes.data as Array<Record<string, unknown>>).map((r) => ({
+          row_id: String(r.row_id),
+          survey_id: r.survey_id ? String(r.survey_id) : null,
+          gate_transaction_id: r.gate_transaction_id ? String(r.gate_transaction_id) : null,
+          visit_id: r.visit_id ? String(r.visit_id) : null,
+          direction: String(r.direction) === 'out' ? 'out' : 'in',
+          kind: String(r.kind) === 'gate_out' ? 'gate_out' : 'gate_in',
+          mode: String(r.mode ?? 'full'),
+          container_no: String(r.container_no ?? ''),
+          iso_code: r.iso_code ? String(r.iso_code) : null,
+          grade: String(r.grade ?? 'A'),
+          condition: String(r.condition ?? 'sound'),
+          survey_number: r.survey_number ? String(r.survey_number) : null,
+          truck_no: String(r.truck_no ?? ''),
+          slot_code: r.slot_code ? String(r.slot_code) : null,
+          gate_pass_no: r.gate_pass_no ? String(r.gate_pass_no) : null,
+          eir_no: r.eir_no ? String(r.eir_no) : null,
+          gate_completed: Boolean(r.gate_completed),
+          photo_count: Number(r.photo_count ?? 0),
+          status: String(r.status ?? 'Pending Desk'),
+          occurred_at: String(r.occurred_at),
+          completed_at: r.completed_at ? String(r.completed_at) : null,
+          surveyor_id: String(r.surveyor_id ?? userId),
+          surveyor_name: String(r.surveyor_name ?? 'Surveyor'),
+          surveyor_email: r.surveyor_email ? String(r.surveyor_email) : null,
+        }));
+      }
+
+      // Strict fallback before migration 20261231170000 is run: query ONLY rows where surveyor_id = userId
+      const fbRes = await supabase
+        .from('surveys')
+        .select(
+          'id, visit_id, pending_container_no, kind, mode, grade, condition, number, surveyor_id, occurred_at, visit:container_visits(status, container:containers(number, iso_code), placements(removed_at, slot:slots(code)), gate_transactions(direction, truck_no, gate_pass_no, eir_no, completed_at))'
+        )
+        .eq('depot_id', depotId)
+        .eq('surveyor_id', userId)
+        .is('superseded_by', null)
+        .in('kind', ['gate_in', 'gate_out'])
+        .order('occurred_at', { ascending: false })
+        .limit(150);
+
+      if (fbRes.error || !fbRes.data) return [];
+
+      return fbRes.data.map((r) => {
+        const visitObj = (Array.isArray(r.visit) ? r.visit[0] : r.visit) as {
+          status?: string;
+          container?: { number?: string; iso_code?: string | null } | Array<{ number?: string; iso_code?: string | null }> | null;
+          placements?: Array<{ removed_at?: string | null; slot?: { code?: string } | Array<{ code?: string }> | null }>;
+          gate_transactions?: Array<{ direction: string; truck_no: string | null; gate_pass_no: string | null; eir_no: string | null; completed_at: string | null }>;
+        } | null;
+        const cObj = Array.isArray(visitObj?.container) ? visitObj?.container[0] : visitObj?.container;
+        const activePl =
+          (visitObj?.placements ?? []).find((p) => !p.removed_at) ?? (visitObj?.placements ?? [])[0] ?? null;
+        const slotObj = Array.isArray(activePl?.slot) ? activePl?.slot[0] : activePl?.slot;
+        const dir: 'in' | 'out' = r.kind === 'gate_out' ? 'out' : 'in';
+        const matchGt = (visitObj?.gate_transactions ?? []).find((g) => g.direction === dir) ?? null;
+
+        return {
+          row_id: `srv-${String(r.id)}`,
+          survey_id: String(r.id),
+          gate_transaction_id: null,
+          visit_id: r.visit_id ? String(r.visit_id) : null,
+          direction: dir,
+          kind: dir === 'out' ? 'gate_out' : 'gate_in',
+          mode: String(r.mode ?? 'full'),
+          container_no: String(cObj?.number ?? r.pending_container_no ?? ''),
+          iso_code: cObj?.iso_code ?? null,
+          grade: String(r.grade ?? 'A'),
+          condition: String(r.condition ?? 'sound'),
+          survey_number: r.number ? String(r.number) : null,
+          truck_no: String(matchGt?.truck_no ?? ''),
+          slot_code: slotObj?.code ?? null,
+          gate_pass_no: matchGt?.gate_pass_no ?? null,
+          eir_no: matchGt?.eir_no ?? null,
+          gate_completed: Boolean(matchGt?.gate_pass_no && matchGt?.completed_at),
+          photo_count: 0,
+          status: String(visitObj?.status ?? 'Pending Desk'),
+          occurred_at: String(r.occurred_at),
+          completed_at: matchGt?.completed_at ?? null,
+          surveyor_id: userId,
+          surveyor_name: 'Surveyor',
+          surveyor_email: null,
+        };
+      });
     },
   });
 }
@@ -4291,6 +4462,261 @@ export function useQuietestHour(depotId: string | null) {
         count: minCount === Number.MAX_SAFE_INTEGER ? 0 : minCount,
         label: `${String(bestHour).padStart(2, '0')}:00–${String(nextHour).padStart(2, '0')}:00 IST`,
       };
+    },
+  });
+}
+
+// ---------- Unified Activity & Attempt Logs (/logs) ----------
+
+export type { ActivityLogCategory };
+
+export interface ActivityLogFeedItem {
+  id: string;
+  sourceTable: 'activity_logs' | 'events';
+  surface: 'desk' | 'surveyor' | 'handler' | 'portal' | 'system';
+  action: string;
+  action_category: ActivityLogCategory;
+  severity: 'info' | 'warning' | 'deleted';
+  container_no: string | null;
+  visit_id: string | null;
+  photo_count: number;
+  summary: string;
+  actor_name: string;
+  actor_role: string;
+  detail: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export function useActivityLogs(depotId: string | null) {
+  return useQuery({
+    queryKey: ['activity-logs', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async (): Promise<ActivityLogFeedItem[]> => {
+      if (!depotId) return [];
+      const supabase = getSupabaseBrowserClient();
+
+      const [logsRes, eventsRes, profRes, rolesRes] = await Promise.all([
+        supabase
+          .from('activity_logs')
+          .select('*')
+          .eq('depot_id', depotId)
+          .order('occurred_at', { ascending: false })
+          .limit(300),
+        supabase
+          .from('events')
+          .select('seq, type, visit_id, container_no, data, occurred_at, user_id')
+          .eq('depot_id', depotId)
+          .neq('type', 'log.recorded')
+          .order('occurred_at', { ascending: false })
+          .limit(400),
+        supabase.from('profiles').select('user_id, full_name').eq('active', true),
+        supabase.from('memberships').select('user_id, role').eq('depot_id', depotId),
+      ]);
+
+      const profMap = new Map<string, string>();
+      if (!profRes.error) {
+        for (const p of profRes.data ?? []) {
+          profMap.set(String(p.user_id), String(p.full_name));
+        }
+      }
+      const roleMap = new Map<string, string>();
+      if (!rolesRes.error) {
+        for (const m of rolesRes.data ?? []) {
+          roleMap.set(String(m.user_id), String(m.role));
+        }
+      }
+
+      // Resolve missing container_no on events emitted with only visit_id / wash_job_id / estimate_id / repair_job_id
+      const rawEvents = !eventsRes.error ? (eventsRes.data ?? []) : [];
+      const missingVisitIds = new Set<string>();
+      const missingWashIds = new Set<string>();
+      const missingEstIds = new Set<string>();
+      const missingRepairIds = new Set<string>();
+      for (const ev of rawEvents) {
+        if (ev.container_no) continue;
+        const d = (ev.data ?? {}) as Record<string, unknown>;
+        if (ev.visit_id) {
+          missingVisitIds.add(String(ev.visit_id));
+        } else {
+          if (typeof d.wash_job_id === 'string' && d.wash_job_id) missingWashIds.add(d.wash_job_id);
+          if (typeof d.estimate_id === 'string' && d.estimate_id) missingEstIds.add(d.estimate_id);
+          if (typeof d.repair_job_id === 'string' && d.repair_job_id) missingRepairIds.add(d.repair_job_id);
+        }
+      }
+
+      const visitToContainer = new Map<string, string>();
+      const washToContainer = new Map<string, string>();
+      const estToContainer = new Map<string, string>();
+      const repairToContainer = new Map<string, string>();
+
+      const extractContainerNo = (rel: unknown): string | null => {
+        if (!rel || typeof rel !== 'object') return null;
+        const r = Array.isArray(rel) ? rel[0] : rel;
+        if (!r || typeof r !== 'object') return null;
+        const num = (r as { number?: unknown }).number;
+        return typeof num === 'string' && num.trim() ? num.trim() : null;
+      };
+
+      const extractNestedFromVisit = (rel: unknown): string | null => {
+        if (!rel || typeof rel !== 'object') return null;
+        const v = Array.isArray(rel) ? rel[0] : rel;
+        if (!v || typeof v !== 'object') return null;
+        return extractContainerNo((v as { container?: unknown }).container);
+      };
+
+      await Promise.all([
+        missingVisitIds.size > 0
+          ? supabase
+              .from('container_visits')
+              .select('id, container:containers(number)')
+              .in('id', Array.from(missingVisitIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractContainerNo((row as { container?: unknown }).container);
+                  if (num) visitToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+        missingWashIds.size > 0
+          ? supabase
+              .from('wash_jobs')
+              .select('id, visit:container_visits(container:containers(number))')
+              .in('id', Array.from(missingWashIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractNestedFromVisit((row as { visit?: unknown }).visit);
+                  if (num) washToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+        missingEstIds.size > 0
+          ? supabase
+              .from('estimates')
+              .select('id, visit:container_visits(container:containers(number))')
+              .in('id', Array.from(missingEstIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractNestedFromVisit((row as { visit?: unknown }).visit);
+                  if (num) estToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+        missingRepairIds.size > 0
+          ? supabase
+              .from('repair_jobs')
+              .select('id, visit:container_visits(container:containers(number))')
+              .in('id', Array.from(missingRepairIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractNestedFromVisit((row as { visit?: unknown }).visit);
+                  if (num) repairToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+      ]);
+
+      const items: ActivityLogFeedItem[] = [];
+
+      // 1. Custom activity logs (unsynced drafts, deleted photos, abandoned attempts, deletes, login/logout)
+      if (!logsRes.error) {
+        for (const r of logsRes.data ?? []) {
+          const act = String(r.action ?? 'activity.recorded');
+          const rawCat = typeof r.action_category === 'string' ? r.action_category : '';
+          const cat: ActivityLogCategory = (
+            ['auth', 'gate', 'survey', 'workshop', 'yard', 'billing', 'system'].includes(rawCat)
+              ? rawCat
+              : deriveActivityCategory(act)
+          ) as ActivityLogCategory;
+          items.push({
+            id: `log-${String(r.id)}`,
+            sourceTable: 'activity_logs',
+            surface: (r.surface as ActivityLogFeedItem['surface']) ?? 'desk',
+            action: act,
+            action_category: cat,
+            severity: (r.severity as ActivityLogFeedItem['severity']) ?? 'info',
+            container_no: (r.container_no as string | null) ?? null,
+            visit_id: (r.visit_id as string | null) ?? null,
+            photo_count: Number(r.photo_count ?? 0),
+            summary: String(r.summary ?? ''),
+            actor_name: String(r.actor_name ?? 'Operator'),
+            actor_role: String(r.actor_role ?? 'operator'),
+            detail: ((r.detail ?? {}) as Record<string, unknown>),
+            occurred_at: String(r.occurred_at ?? r.created_at),
+          });
+        }
+      }
+
+      // 2. Real database events (Gate-In/Out, Surveys, Moves, Wash, M&R, Repair, PTI, Invoices, Cancels, Backups)
+      for (const ev of rawEvents) {
+        const evType = String(ev.type ?? '');
+        const uid = ev.user_id ? String(ev.user_id) : null;
+        const actorRole = uid ? (roleMap.get(uid) ?? 'staff') : 'system';
+        const actorName = uid ? (profMap.get(uid) ?? 'Staff') : 'System';
+        const evData = ((ev.data ?? {}) as Record<string, unknown>);
+        const isDeleted =
+          evType.includes('cancel') ||
+          evType.includes('void') ||
+          evType.includes('delete') ||
+          evData.action === 'gate_out_cancelled' ||
+          (evType === 'wash.changed' && evData.status === 'cancelled');
+        const isWarning =
+          evType === 'hold.placed' ||
+          (evType === 'visit.status_changed' && evData.status === 'On hold') ||
+          evType === 'estimate.rejected' ||
+          (evType === 'estimate.decided' && evData.decision === 'rejected') ||
+          (evType === 'pti.recorded' && String(evData.result ?? '').toLowerCase() === 'fail');
+        const surface: ActivityLogFeedItem['surface'] =
+          actorRole === 'surveyor'
+            ? 'surveyor'
+            : actorRole === 'handler'
+              ? 'handler'
+              : uid
+                ? 'desk'
+                : 'system';
+
+        let resolvedContainerNo = (ev.container_no as string | null) ?? null;
+        if (!resolvedContainerNo) {
+          if (ev.visit_id && visitToContainer.has(String(ev.visit_id))) {
+            resolvedContainerNo = visitToContainer.get(String(ev.visit_id)) ?? null;
+          } else if (typeof evData.wash_job_id === 'string' && washToContainer.has(evData.wash_job_id)) {
+            resolvedContainerNo = washToContainer.get(evData.wash_job_id) ?? null;
+          } else if (typeof evData.estimate_id === 'string' && estToContainer.has(evData.estimate_id)) {
+            resolvedContainerNo = estToContainer.get(evData.estimate_id) ?? null;
+          } else if (typeof evData.repair_job_id === 'string' && repairToContainer.has(evData.repair_job_id)) {
+            resolvedContainerNo = repairToContainer.get(evData.repair_job_id) ?? null;
+          }
+        }
+
+        items.push({
+          id: `ev-${String(ev.seq)}`,
+          sourceTable: 'events',
+          surface,
+          action: evType,
+          action_category: deriveActivityCategory(evType),
+          severity: isDeleted ? 'deleted' : isWarning ? 'warning' : 'info',
+          container_no: resolvedContainerNo,
+          visit_id: (ev.visit_id as string | null) ?? null,
+          photo_count: 0,
+          summary: formatEventSentence({
+            type: evType,
+            container_no: resolvedContainerNo,
+            data: evData,
+          }),
+          actor_name: actorName,
+          actor_role: actorRole,
+          detail: evData,
+          occurred_at: String(ev.occurred_at),
+        });
+      }
+
+      return items.sort(
+        (a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime()
+      );
     },
   });
 }

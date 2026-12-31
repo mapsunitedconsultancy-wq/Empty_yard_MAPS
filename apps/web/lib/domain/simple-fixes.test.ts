@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeAttentionItems, formatEventSentence } from './attention';
+import {
+  computeAttentionItems,
+  deriveActivityCategory,
+  formatEventSentence,
+} from './attention';
 import { daysUntilIst, isEndingSoon } from './dates';
 import { formatLineDisplayName, isReeferContainer, matchesRoLineType } from './lines';
 import {
@@ -136,5 +140,52 @@ describe('M&R labels, ending-soon chip, attention count & activity sentences', (
     expect(formatEventSentence({ type: 'container.gated_in', container_no: 'MSKU4834521' })).toBe(
       'MSKU 483452 1 gated in to yard'
     );
+  });
+
+  it('classifies and formats workshop, yard move, and auth activity events', () => {
+    expect(deriveActivityCategory('wash.changed')).toBe('workshop');
+    expect(deriveActivityCategory('estimate.decided')).toBe('workshop');
+    expect(deriveActivityCategory('repair.changed')).toBe('workshop');
+    expect(deriveActivityCategory('pti.recorded')).toBe('workshop');
+    expect(deriveActivityCategory('container.moved')).toBe('yard');
+    expect(deriveActivityCategory('slot.placed')).toBe('yard');
+    expect(deriveActivityCategory('auth.login')).toBe('auth');
+    expect(deriveActivityCategory('auth.logout')).toBe('auth');
+    expect(deriveActivityCategory('auth.pin_unlock')).toBe('auth');
+
+    expect(
+      formatEventSentence({
+        type: 'wash.changed',
+        container_no: 'MSKU4834521',
+        data: { status: 'done', after_grade: 'A', certificate_no: 'CLN-001' },
+      })
+    ).toBe('Washing completed for MSKU 483452 1 (Grade A · CLN-001)');
+
+    expect(
+      formatEventSentence({
+        type: 'repair.changed',
+        container_no: 'MSKU4834521',
+        data: { status: 'done' },
+      })
+    ).toBe('Repair completed on MSKU 483452 1');
+
+    expect(
+      formatEventSentence({
+        type: 'container.moved',
+        container_no: 'MSKU4834521',
+        data: { from: 'A-01-01-1', to: 'B-02-01-2' },
+      })
+    ).toBe('MSKU 483452 1 moved from A-01-01-1 to B-02-01-2');
+
+    expect(
+      formatEventSentence({
+        type: 'pti.recorded',
+        container_no: 'MSKU4834521',
+        data: { result: 'pass', certificate_no: 'PTI-77' },
+      })
+    ).toBe('Reefer PTI recorded for MSKU 483452 1 (PASS · PTI-77)');
+
+    expect(formatEventSentence({ type: 'auth.login' })).toBe('Signed in to system');
+    expect(formatEventSentence({ type: 'auth.logout' })).toBe('Signed out of system');
   });
 });

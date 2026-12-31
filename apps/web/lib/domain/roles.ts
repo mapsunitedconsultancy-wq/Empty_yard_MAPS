@@ -6,6 +6,7 @@ export const SURVEYOR_ALLOWED_PATHS = [
   '/gate-in',
   '/gate-out',
   '/surveys',
+  '/logs',
   '/map',
   '/mark-location',
   '/photo-archive',
