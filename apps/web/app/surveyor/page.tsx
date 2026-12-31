@@ -24,6 +24,7 @@ import {
   Menu,
   RefreshCw,
   RotateCw,
+  ScrollText,
   Search,
   ThermometerSnowflake,
   Trash2,
@@ -69,6 +70,7 @@ import {
   drain,
   drainPhotoUploads,
   getSyncDb,
+  logActivity,
   releaseSurveyPhotos,
   syncSend,
   waitForSurveyPhotosSynced,
@@ -498,6 +500,20 @@ export default function SurveyorPwaPage() {
     lineId?: string | null;
     quick?: boolean;
   }) => {
+    const prevPhotoCnt = Object.keys(capturedPhotos).length;
+    if (!doneSummary && (containerNo.trim() || prevPhotoCnt > 0)) {
+      void logActivity(activeDepotId, {
+        surface: 'surveyor',
+        action: 'gate_in.draft_deleted',
+        severity: 'deleted',
+        containerNo: containerNo.trim() || null,
+        visitId: visitId ?? null,
+        surveyId,
+        photoCount: prevPhotoCnt,
+        summary: `Surveyor discarded unsynced Gate-In draft${containerNo.trim() ? ` for ${formatContainerNo(containerNo.trim())}` : ''} (${prevPhotoCnt} photo${prevPhotoCnt === 1 ? '' : 's'})`,
+        detail: { stage: 'GATE_IN', truck_no: truckNo || null },
+      });
+    }
     setSurveyId(crypto.randomUUID());
     setVisitId(opts?.visitId ?? null);
     setPreAdviceId(opts?.preAdviceId ?? null);
@@ -544,6 +560,13 @@ export default function SurveyorPwaPage() {
         setPinInput('');
         setScreen('home');
         showToast('ok', `Unlocked as ${res.full_name ?? displayName}`);
+        void logActivity(activeDepotId, {
+          surface: 'surveyor',
+          action: 'auth.pin_unlock',
+          severity: 'info',
+          summary: `Surveyor unlocked app via 6-digit PIN (${res.full_name ?? displayName})`,
+          detail: { method: 'pin', role: activeMembership?.role ?? 'surveyor' },
+        });
         return;
       }
       setPinMsg(res?.message ?? 'Wrong 6-digit passkey.');
@@ -2566,6 +2589,17 @@ export default function SurveyorPwaPage() {
                             showToast('err', row.last_error ?? 'Could not delete survey.');
                             return;
                           }
+                          void logActivity(activeDepotId, {
+                            surface: 'surveyor',
+                            action: 'survey.deleted',
+                            severity: 'deleted',
+                            containerNo: cNo,
+                            visitId: s.visit_id ?? null,
+                            surveyId: s.survey_id,
+                            photoCount: s.photo_count ?? 0,
+                            summary: `Surveyor deleted ${s.kind === 'gate_out' ? 'Gate-Out' : 'Gate-In'} survey ${s.number ?? ''} for ${cNo} (${s.photo_count ?? 0} photos)`,
+                            detail: { reason: 'Deleted from My Surveys' },
+                          });
                           await Promise.all([
                             queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
                             queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
@@ -2701,6 +2735,17 @@ export default function SurveyorPwaPage() {
                   { depotId: activeDepotId }
                 );
                 void drain();
+                void logActivity(activeDepotId, {
+                  surface: 'surveyor',
+                  action: 'survey.deleted_after_submit',
+                  severity: 'deleted',
+                  containerNo: doneSummary.containerNo,
+                  visitId: doneSummary.visitId ?? null,
+                  surveyId: doneSummary.surveyId,
+                  photoCount: Object.keys(capturedPhotos).length,
+                  summary: `Surveyor deleted submitted survey for ${doneSummary.containerNo} (${Object.keys(capturedPhotos).length} photos)`,
+                  detail: { reason: 'Deleted right after submit' },
+                });
                 await Promise.all([
                   queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
                   queryClient.invalidateQueries({ queryKey: ['pending-surveyor-visits', activeDepotId] }),
@@ -2953,6 +2998,13 @@ export default function SurveyorPwaPage() {
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
                 >
                   <ClipboardCheck className="h-4 w-4" /> EIR &amp; Surveys
+                </Link>
+                <Link
+                  href="/logs"
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium hover:bg-white/10"
+                >
+                  <ScrollText className="h-4 w-4" /> Logs
                 </Link>
                 <Link
                   href="/photo-archive"

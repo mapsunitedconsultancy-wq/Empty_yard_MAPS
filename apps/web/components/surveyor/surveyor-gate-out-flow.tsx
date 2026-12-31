@@ -43,6 +43,7 @@ import {
   captureAndStorePhoto,
   drain,
   drainPhotoUploads,
+  logActivity,
   releaseSurveyPhotos,
   syncSend,
   waitForSurveyPhotosSynced,
@@ -696,6 +697,17 @@ export function SurveyorGateOutFlow({
                 onToast('err', res.last_error ?? 'Could not delete survey.');
                 return;
               }
+              void logActivity(depotId, {
+                surface: 'surveyor',
+                action: 'gate_out_survey.deleted_after_submit',
+                severity: 'deleted',
+                containerNo: done.containerNo,
+                visitId: done.visitId,
+                surveyId: done.surveyId,
+                photoCount: done.outPhotoCount,
+                summary: `Surveyor deleted submitted Gate-Out survey for ${formatContainerNo(done.containerNo)} (${done.outPhotoCount} photos)`,
+                detail: { reason: 'Deleted by surveyor after submit' },
+              });
               await Promise.all([
                 queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', depotId] }),
                 queryClient.invalidateQueries({ queryKey: ['surveys-list', depotId] }),

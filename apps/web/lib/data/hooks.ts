@@ -6,6 +6,11 @@
 import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '../supabase/client';
+import {
+  deriveActivityCategory,
+  formatEventSentence,
+  type ActivityLogCategory,
+} from '../domain/attention';
 import { istDateKey } from '../domain/dates';
 import {
   parseGateOutSurveyDetails,
@@ -4291,6 +4296,261 @@ export function useQuietestHour(depotId: string | null) {
         count: minCount === Number.MAX_SAFE_INTEGER ? 0 : minCount,
         label: `${String(bestHour).padStart(2, '0')}:00–${String(nextHour).padStart(2, '0')}:00 IST`,
       };
+    },
+  });
+}
+
+// ---------- Unified Activity & Attempt Logs (/logs) ----------
+
+export type { ActivityLogCategory };
+
+export interface ActivityLogFeedItem {
+  id: string;
+  sourceTable: 'activity_logs' | 'events';
+  surface: 'desk' | 'surveyor' | 'handler' | 'portal' | 'system';
+  action: string;
+  action_category: ActivityLogCategory;
+  severity: 'info' | 'warning' | 'deleted';
+  container_no: string | null;
+  visit_id: string | null;
+  photo_count: number;
+  summary: string;
+  actor_name: string;
+  actor_role: string;
+  detail: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export function useActivityLogs(depotId: string | null) {
+  return useQuery({
+    queryKey: ['activity-logs', depotId],
+    enabled: Boolean(depotId) && isSupabaseConfigured(),
+    staleTime: 10_000,
+    queryFn: async (): Promise<ActivityLogFeedItem[]> => {
+      if (!depotId) return [];
+      const supabase = getSupabaseBrowserClient();
+
+      const [logsRes, eventsRes, profRes, rolesRes] = await Promise.all([
+        supabase
+          .from('activity_logs')
+          .select('*')
+          .eq('depot_id', depotId)
+          .order('occurred_at', { ascending: false })
+          .limit(300),
+        supabase
+          .from('events')
+          .select('seq, type, visit_id, container_no, data, occurred_at, user_id')
+          .eq('depot_id', depotId)
+          .neq('type', 'log.recorded')
+          .order('occurred_at', { ascending: false })
+          .limit(400),
+        supabase.from('profiles').select('user_id, full_name').eq('active', true),
+        supabase.from('memberships').select('user_id, role').eq('depot_id', depotId),
+      ]);
+
+      const profMap = new Map<string, string>();
+      if (!profRes.error) {
+        for (const p of profRes.data ?? []) {
+          profMap.set(String(p.user_id), String(p.full_name));
+        }
+      }
+      const roleMap = new Map<string, string>();
+      if (!rolesRes.error) {
+        for (const m of rolesRes.data ?? []) {
+          roleMap.set(String(m.user_id), String(m.role));
+        }
+      }
+
+      // Resolve missing container_no on events emitted with only visit_id / wash_job_id / estimate_id / repair_job_id
+      const rawEvents = !eventsRes.error ? (eventsRes.data ?? []) : [];
+      const missingVisitIds = new Set<string>();
+      const missingWashIds = new Set<string>();
+      const missingEstIds = new Set<string>();
+      const missingRepairIds = new Set<string>();
+      for (const ev of rawEvents) {
+        if (ev.container_no) continue;
+        const d = (ev.data ?? {}) as Record<string, unknown>;
+        if (ev.visit_id) {
+          missingVisitIds.add(String(ev.visit_id));
+        } else {
+          if (typeof d.wash_job_id === 'string' && d.wash_job_id) missingWashIds.add(d.wash_job_id);
+          if (typeof d.estimate_id === 'string' && d.estimate_id) missingEstIds.add(d.estimate_id);
+          if (typeof d.repair_job_id === 'string' && d.repair_job_id) missingRepairIds.add(d.repair_job_id);
+        }
+      }
+
+      const visitToContainer = new Map<string, string>();
+      const washToContainer = new Map<string, string>();
+      const estToContainer = new Map<string, string>();
+      const repairToContainer = new Map<string, string>();
+
+      const extractContainerNo = (rel: unknown): string | null => {
+        if (!rel || typeof rel !== 'object') return null;
+        const r = Array.isArray(rel) ? rel[0] : rel;
+        if (!r || typeof r !== 'object') return null;
+        const num = (r as { number?: unknown }).number;
+        return typeof num === 'string' && num.trim() ? num.trim() : null;
+      };
+
+      const extractNestedFromVisit = (rel: unknown): string | null => {
+        if (!rel || typeof rel !== 'object') return null;
+        const v = Array.isArray(rel) ? rel[0] : rel;
+        if (!v || typeof v !== 'object') return null;
+        return extractContainerNo((v as { container?: unknown }).container);
+      };
+
+      await Promise.all([
+        missingVisitIds.size > 0
+          ? supabase
+              .from('container_visits')
+              .select('id, container:containers(number)')
+              .in('id', Array.from(missingVisitIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractContainerNo((row as { container?: unknown }).container);
+                  if (num) visitToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+        missingWashIds.size > 0
+          ? supabase
+              .from('wash_jobs')
+              .select('id, visit:container_visits(container:containers(number))')
+              .in('id', Array.from(missingWashIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractNestedFromVisit((row as { visit?: unknown }).visit);
+                  if (num) washToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+        missingEstIds.size > 0
+          ? supabase
+              .from('estimates')
+              .select('id, visit:container_visits(container:containers(number))')
+              .in('id', Array.from(missingEstIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractNestedFromVisit((row as { visit?: unknown }).visit);
+                  if (num) estToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+        missingRepairIds.size > 0
+          ? supabase
+              .from('repair_jobs')
+              .select('id, visit:container_visits(container:containers(number))')
+              .in('id', Array.from(missingRepairIds))
+              .then(({ data, error }) => {
+                if (error || !data) return;
+                for (const row of data) {
+                  const num = extractNestedFromVisit((row as { visit?: unknown }).visit);
+                  if (num) repairToContainer.set(String((row as { id: string }).id), num);
+                }
+              })
+          : Promise.resolve(),
+      ]);
+
+      const items: ActivityLogFeedItem[] = [];
+
+      // 1. Custom activity logs (unsynced drafts, deleted photos, abandoned attempts, deletes, login/logout)
+      if (!logsRes.error) {
+        for (const r of logsRes.data ?? []) {
+          const act = String(r.action ?? 'activity.recorded');
+          const rawCat = typeof r.action_category === 'string' ? r.action_category : '';
+          const cat: ActivityLogCategory = (
+            ['auth', 'gate', 'survey', 'workshop', 'yard', 'billing', 'system'].includes(rawCat)
+              ? rawCat
+              : deriveActivityCategory(act)
+          ) as ActivityLogCategory;
+          items.push({
+            id: `log-${String(r.id)}`,
+            sourceTable: 'activity_logs',
+            surface: (r.surface as ActivityLogFeedItem['surface']) ?? 'desk',
+            action: act,
+            action_category: cat,
+            severity: (r.severity as ActivityLogFeedItem['severity']) ?? 'info',
+            container_no: (r.container_no as string | null) ?? null,
+            visit_id: (r.visit_id as string | null) ?? null,
+            photo_count: Number(r.photo_count ?? 0),
+            summary: String(r.summary ?? ''),
+            actor_name: String(r.actor_name ?? 'Operator'),
+            actor_role: String(r.actor_role ?? 'operator'),
+            detail: ((r.detail ?? {}) as Record<string, unknown>),
+            occurred_at: String(r.occurred_at ?? r.created_at),
+          });
+        }
+      }
+
+      // 2. Real database events (Gate-In/Out, Surveys, Moves, Wash, M&R, Repair, PTI, Invoices, Cancels, Backups)
+      for (const ev of rawEvents) {
+        const evType = String(ev.type ?? '');
+        const uid = ev.user_id ? String(ev.user_id) : null;
+        const actorRole = uid ? (roleMap.get(uid) ?? 'staff') : 'system';
+        const actorName = uid ? (profMap.get(uid) ?? 'Staff') : 'System';
+        const evData = ((ev.data ?? {}) as Record<string, unknown>);
+        const isDeleted =
+          evType.includes('cancel') ||
+          evType.includes('void') ||
+          evType.includes('delete') ||
+          evData.action === 'gate_out_cancelled' ||
+          (evType === 'wash.changed' && evData.status === 'cancelled');
+        const isWarning =
+          evType === 'hold.placed' ||
+          (evType === 'visit.status_changed' && evData.status === 'On hold') ||
+          evType === 'estimate.rejected' ||
+          (evType === 'estimate.decided' && evData.decision === 'rejected') ||
+          (evType === 'pti.recorded' && String(evData.result ?? '').toLowerCase() === 'fail');
+        const surface: ActivityLogFeedItem['surface'] =
+          actorRole === 'surveyor'
+            ? 'surveyor'
+            : actorRole === 'handler'
+              ? 'handler'
+              : uid
+                ? 'desk'
+                : 'system';
+
+        let resolvedContainerNo = (ev.container_no as string | null) ?? null;
+        if (!resolvedContainerNo) {
+          if (ev.visit_id && visitToContainer.has(String(ev.visit_id))) {
+            resolvedContainerNo = visitToContainer.get(String(ev.visit_id)) ?? null;
+          } else if (typeof evData.wash_job_id === 'string' && washToContainer.has(evData.wash_job_id)) {
+            resolvedContainerNo = washToContainer.get(evData.wash_job_id) ?? null;
+          } else if (typeof evData.estimate_id === 'string' && estToContainer.has(evData.estimate_id)) {
+            resolvedContainerNo = estToContainer.get(evData.estimate_id) ?? null;
+          } else if (typeof evData.repair_job_id === 'string' && repairToContainer.has(evData.repair_job_id)) {
+            resolvedContainerNo = repairToContainer.get(evData.repair_job_id) ?? null;
+          }
+        }
+
+        items.push({
+          id: `ev-${String(ev.seq)}`,
+          sourceTable: 'events',
+          surface,
+          action: evType,
+          action_category: deriveActivityCategory(evType),
+          severity: isDeleted ? 'deleted' : isWarning ? 'warning' : 'info',
+          container_no: resolvedContainerNo,
+          visit_id: (ev.visit_id as string | null) ?? null,
+          photo_count: 0,
+          summary: formatEventSentence({
+            type: evType,
+            container_no: resolvedContainerNo,
+            data: evData,
+          }),
+          actor_name: actorName,
+          actor_role: actorRole,
+          detail: evData,
+          occurred_at: String(ev.occurred_at),
+        });
+      }
+
+      return items.sort(
+        (a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime()
+      );
     },
   });
 }

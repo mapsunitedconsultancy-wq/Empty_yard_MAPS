@@ -189,9 +189,13 @@ export function patchQueryCacheFromEvent(
       void queryClient.invalidateQueries({ queryKey: ['daily-stock', depotId] });
       void queryClient.invalidateQueries({ queryKey: ['yard-map-bundle', depotId] });
       break;
+    case 'log.recorded':
+      void queryClient.invalidateQueries({ queryKey: ['activity-logs', depotId] });
+      break;
     default:
       break;
   }
 
+  void queryClient.invalidateQueries({ queryKey: ['activity-logs', depotId] });
   scheduleDashboardRefresh(queryClient, depotId);
 }

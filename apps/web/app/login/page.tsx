@@ -27,6 +27,7 @@ import {
 } from '@/lib/domain/auth';
 import { isSurveyorOnlyMemberships } from '@/lib/domain/roles';
 import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
+import { logActivityImmediate } from '@/lib/sync/activity-log';
 
 const RECOVERY_FLAG_KEY = 'eyp_password_recovery';
 
@@ -112,20 +113,39 @@ export default function LoginPage() {
     if (userRes.user) {
       const { data: mems } = await supabase
         .from('memberships')
-        .select('role')
+        .select('role, depot_id')
         .eq('user_id', userRes.user.id)
         .eq('active', true);
-      const roles = (mems ?? []).map((m) => String((m as { role?: string }).role ?? ''));
-      if (roles.length === 0) {
-        dest = '/register?step=profile';
-      } else if (isSurveyorOnlyMemberships(roles)) {
-        dest = '/surveyor';
-      } else if (
+      const memRows = (mems ?? []) as Array<{ role?: string; depot_id?: string | null }>;
+      const roles = memRows.map((m) => String(m.role ?? ''));
+      const firstDepotId = memRows.find((m) => Boolean(m.depot_id))?.depot_id ?? null;
+      const isSurveyor = isSurveyorOnlyMemberships(roles);
+      const isHandlerOnly =
         roles.includes('handler') &&
         !roles.includes('super_admin') &&
         !roles.includes('company_admin') &&
-        !roles.includes('depot_manager')
-      ) {
+        !roles.includes('depot_manager');
+
+      if (firstDepotId) {
+        const surface = isSurveyor ? 'surveyor' : isHandlerOnly ? 'handler' : 'desk';
+        void logActivityImmediate(supabase, firstDepotId, {
+          surface,
+          action: 'auth.login',
+          severity: 'info',
+          summary: isSurveyor
+            ? 'Surveyor signed in'
+            : isHandlerOnly
+              ? 'Handler signed in'
+              : 'Desk user signed in',
+          detail: { method: 'password', role: roles[0] ?? 'operator' },
+        });
+      }
+
+      if (roles.length === 0) {
+        dest = '/register?step=profile';
+      } else if (isSurveyor) {
+        dest = '/surveyor';
+      } else if (isHandlerOnly) {
         dest = '/handler';
       }
     }

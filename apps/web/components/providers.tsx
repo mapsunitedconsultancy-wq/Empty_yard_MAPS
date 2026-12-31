@@ -9,6 +9,8 @@ import {
   type MembershipRow,
 } from '@/lib/data/session';
 import { patchQueryCacheFromEvent } from '@/lib/data/patch';
+import { isSurveyorOnlyMemberships } from '@/lib/domain/roles';
+import { logActivityImmediate } from '@/lib/sync/activity-log';
 import { requestPersistentStorage } from '@/lib/sync/db';
 import { startDeviceHeartbeat } from '@/lib/sync/heartbeat';
 import { subscribeDepot, type DepotSubscriptionHandle } from '@/lib/sync/realtime';
@@ -353,6 +355,25 @@ function SessionSyncInner({
       signOut: async () => {
         if (!configured) return;
         const supabase = getSupabaseBrowserClient();
+        if (activeDepotId) {
+          const isSurveyor = isSurveyorOnlyMemberships(memberships.map((m) => m.role));
+          const surface = isSurveyor
+            ? 'surveyor'
+            : activeMembership?.role === 'handler'
+              ? 'handler'
+              : 'desk';
+          await logActivityImmediate(supabase, activeDepotId, {
+            surface,
+            action: 'auth.logout',
+            severity: 'info',
+            summary: isSurveyor
+              ? 'Surveyor signed out'
+              : surface === 'handler'
+                ? 'Handler signed out'
+                : 'Desk user signed out',
+            detail: { role: activeMembership?.role ?? 'operator' },
+          });
+        }
         await supabase.auth.signOut();
         clearSessionCache();
         setSelectedDepotId(null);

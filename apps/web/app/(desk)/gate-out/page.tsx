@@ -60,6 +60,7 @@ import {
   drain,
   drainPhotoUploads,
   getSyncDb,
+  logActivity,
   syncSend,
   waitForSurveyPhotosSynced,
   type OutboxRow,
@@ -837,6 +838,18 @@ function GateOutContent() {
         setErrorMsg(row.last_error ?? 'Could not delete Gate-Out survey.');
         return;
       }
+      void logActivity(activeDepotId, {
+        surface: 'desk',
+        action: 'gate_out.pending_deleted',
+        severity: 'deleted',
+        containerNo: sv.container_no,
+        surveyId: sv.survey_id,
+        photoCount:
+          Object.keys(localOutPhotos).length ||
+          realPhotos.filter((p) => String(p.stage ?? '').toUpperCase() === 'GATE_OUT').length,
+        summary: `Deleted pending Gate-Out survey for ${formatContainerNo(sv.container_no)}`,
+        detail: { reason: 'Deleted from Gate-Out Desk' },
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['pending-surveyor-gateout', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['surveys-list', activeDepotId] }),
@@ -871,6 +884,15 @@ function GateOutContent() {
         setErrorMsg(row.last_error ?? 'Could not reverse Gate-Out.');
         return;
       }
+      void logActivity(activeDepotId, {
+        surface: 'desk',
+        action: 'gate_out.reversed',
+        severity: 'deleted',
+        containerNo,
+        visitId: targetVisitId,
+        summary: `Cancelled / Reversed Gate-Out for ${formatContainerNo(containerNo)} — returned to yard`,
+        detail: { reason: 'Reversed from Gate-Out Desk' },
+      });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['daily-stock', activeDepotId] }),
         queryClient.invalidateQueries({ queryKey: ['slot-stack', activeDepotId] }),
@@ -2116,6 +2138,19 @@ function GateOutContent() {
                               container_no: selectedBox.container_no,
                             });
                           } else {
+                            const localCnt = Object.keys(localOutPhotos).length;
+                            if (selectedBox || localCnt > 0) {
+                              void logActivity(activeDepotId, {
+                                surface: 'desk',
+                                action: 'gate_out.draft_deleted',
+                                severity: 'deleted',
+                                containerNo: selectedBox?.container_no ?? null,
+                                visitId: selectedBox?.visit_id ?? null,
+                                photoCount: localCnt,
+                                summary: `Discarded unsynced Gate-Out draft${selectedBox ? ` for ${formatContainerNo(selectedBox.container_no)}` : ''} (${localCnt} photo${localCnt === 1 ? '' : 's'})`,
+                                detail: { stage: 'GATE_OUT', truck_no: truckNo || null },
+                              });
+                            }
                             setVisitId('');
                             setCustomGateOutAt('');
                             setStep(1);
