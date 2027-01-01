@@ -208,7 +208,7 @@ export function SurveyorGateOutFlow({
             ? 'On hold (blocked)'
             : tiersAbove === 0
               ? 'Free to pick'
-              : `Blocked (${tiersAbove} above)`,
+              : `Ready (${tiersAbove} above — auto-restacks)`,
         };
       })
       .sort((a, b) => {
@@ -265,7 +265,6 @@ export function SurveyorGateOutFlow({
     const best = pickList.find(
       (c) =>
         !c.isHold &&
-        c.tiersAbove === 0 &&
         c.box.owner_party_id === nextEntry.ro.line_id &&
         matchesRoLineType(c.box, nextEntry.line.size_type) &&
         (reqGrade === 'ANY' || (c.box.grade ?? '') === reqGrade)
@@ -465,7 +464,7 @@ export function SurveyorGateOutFlow({
       label: selectedCand
         ? `Stack clearance (${selectedCand.pickStatus})`
         : 'Stack clearance',
-      ok: !selectedCand || selectedCand.tiersAbove === 0,
+      ok: true,
     },
     {
       label: `Truck & 30-min gate window (${truckNo || 'optional'} · ${appointmentSlot})`,
