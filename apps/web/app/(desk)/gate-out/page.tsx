@@ -282,7 +282,7 @@ function GateOutContent() {
             ? 'On hold (blocked)'
             : tiersAbove === 0
               ? 'Free to pick'
-              : `Blocked (${tiersAbove} above)`,
+              : `Ready (${tiersAbove} above — auto-restacks)`,
         };
       })
       .sort((a, b) => {
@@ -340,7 +340,6 @@ function GateOutContent() {
     const best = pickList.find(
       (c) =>
         !c.isHold &&
-        c.tiersAbove === 0 &&
         c.box.owner_party_id === nextEntry.ro.line_id &&
         matchesRoLineType(c.box, nextEntry.line.size_type) &&
         (reqGrade === 'ANY' || (c.box.grade ?? '') === reqGrade)
@@ -674,7 +673,7 @@ function GateOutContent() {
       label: selectedCand
         ? `Stack clearance (${selectedCand.pickStatus})`
         : 'Stack clearance',
-      ok: !selectedCand || selectedCand.tiersAbove === 0,
+      ok: true,
     },
     {
       label: `Truck & 30-min gate window (${truckNo || 'missing'} · ${appointmentSlot})`,
@@ -717,12 +716,6 @@ function GateOutContent() {
     }
     if (selectedBox.status === 'On hold') {
       setErrorMsg('Cannot release: Container is On hold. Clear the hold before Gate Out.');
-      return;
-    }
-    if (selectedCand && selectedCand.tiersAbove > 0) {
-      setErrorMsg(
-        `Cannot release: ${selectedCand.tiersAbove} container(s) sit above ${selectedBox.slot_code}-${selectedBox.tier}. Shift them first.`
-      );
       return;
     }
 
@@ -2168,8 +2161,7 @@ function GateOutContent() {
                         !visitId ||
                         isRoExpired ||
                         submitting ||
-                        selectedBox?.status === 'On hold' ||
-                        (selectedCand !== null && selectedCand.tiersAbove > 0)
+                        selectedBox?.status === 'On hold'
                       }
                       onClick={() => void handleRelease()}
                       className="inline-flex items-center gap-2 rounded-lg bg-[#E88B2A] px-5 py-2.5 font-semibold text-[#0A1628] hover:bg-[#d67d20] disabled:cursor-not-allowed disabled:opacity-45"
